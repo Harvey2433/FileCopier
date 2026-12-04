@@ -27,15 +27,6 @@ public static class GlobExpander
 {
     private static readonly char[] Separators = [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar];
 
-    private static readonly EnumerationOptions EnumOptions = new()
-    {
-        RecurseSubdirectories = false,
-        IgnoreInaccessible = true,
-        AttributesToSkip = 0,
-        ReturnSpecialDirectories = false,
-        MatchType = MatchType.Simple,
-    };
-
     public static GlobResult Expand(string pattern, string? excludedRoot = null, bool skipReparsePoints = true)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(pattern);
@@ -155,7 +146,8 @@ public static class GlobExpander
                     stack.Push((directory, index + 1));
                 }
 
-                foreach (var child in EnumerateDirectories(directory, diagnostics, pattern))
+                foreach (var child in SafeEnumeration.Directories(directory, error =>
+                             diagnostics.Add(Warning(pattern, $"无法枚举目录 {directory}：{error.Message}"))))
                 {
                     if (IsExcluded(child))
                     {
@@ -180,7 +172,8 @@ public static class GlobExpander
 
             if (ContainsWildcard(segment))
             {
-                foreach (var entry in EnumerateEntries(directory, diagnostics, pattern))
+                foreach (var entry in SafeEnumeration.Entries(directory, error =>
+                             diagnostics.Add(Warning(pattern, $"无法枚举目录 {directory}：{error.Message}"))))
                 {
                     var name = Path.GetFileName(entry);
                     if (!FileSystemName.MatchesSimpleExpression(segment, name, ignoreCase: true))
@@ -330,104 +323,4 @@ public static class GlobExpander
         return attributes is not null && (attributes.Value & FileAttributes.ReparsePoint) != 0;
     }
 
-    private static IEnumerable<string> EnumerateEntries(
-        string directory,
-        List<GlobDiagnostic> diagnostics,
-        string pattern)
-    {
-        IEnumerator<string>? enumerator = null;
-        try
-        {
-            enumerator = Directory.EnumerateFileSystemEntries(directory, "*", EnumOptions).GetEnumerator();
-        }
-        catch (Exception ex) when (IsEnumerationException(ex))
-        {
-            diagnostics.Add(Warning(pattern, $"无法枚举目录 {directory}：{ex.Message}"));
-        }
-
-        if (enumerator is null)
-        {
-            yield break;
-        }
-
-        try
-        {
-            while (true)
-            {
-                string current;
-                try
-                {
-                    if (!enumerator.MoveNext())
-                    {
-                        break;
-                    }
-
-                    current = enumerator.Current;
-                }
-                catch (Exception ex) when (IsEnumerationException(ex))
-                {
-                    diagnostics.Add(Warning(pattern, $"枚举目录 {directory} 时中断：{ex.Message}"));
-                    break;
-                }
-
-                yield return current;
-            }
-        }
-        finally
-        {
-            enumerator.Dispose();
-        }
-    }
-
-    private static IEnumerable<string> EnumerateDirectories(
-        string directory,
-        List<GlobDiagnostic> diagnostics,
-        string pattern)
-    {
-        IEnumerator<string>? enumerator = null;
-        try
-        {
-            enumerator = Directory.EnumerateDirectories(directory, "*", EnumOptions).GetEnumerator();
-        }
-        catch (Exception ex) when (IsEnumerationException(ex))
-        {
-            diagnostics.Add(Warning(pattern, $"无法枚举目录 {directory}：{ex.Message}"));
-        }
-
-        if (enumerator is null)
-        {
-            yield break;
-        }
-
-        try
-        {
-            while (true)
-            {
-                string current;
-                try
-                {
-                    if (!enumerator.MoveNext())
-                    {
-                        break;
-                    }
-
-                    current = enumerator.Current;
-                }
-                catch (Exception ex) when (IsEnumerationException(ex))
-                {
-                    diagnostics.Add(Warning(pattern, $"枚举目录 {directory} 时中断：{ex.Message}"));
-                    break;
-                }
-
-                yield return current;
-            }
-        }
-        finally
-        {
-            enumerator.Dispose();
-        }
-    }
-
-    private static bool IsEnumerationException(Exception ex) =>
-        ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException;
 }
