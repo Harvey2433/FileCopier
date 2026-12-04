@@ -80,11 +80,7 @@ public sealed class CopyEngine
         try
         {
             var root = PathUtil.NormalizeDirectory(destinationRoot);
-            if (!Directory.Exists(root))
-            {
-                Directory.CreateDirectory(root);
-                statistics.DirectoriesCreated++;
-            }
+            EnsureDirectory(root, statistics);
 
             foreach (var item in plan.Items)
             {
@@ -123,15 +119,10 @@ public sealed class CopyEngine
     {
         try
         {
-            if (!Directory.Exists(item.Destination))
+            var created = EnsureDirectory(item.Destination, statistics);
+            if (created > 0 && item.IsEmptyDirectory)
             {
-                Directory.CreateDirectory(item.Destination);
-                statistics.DirectoriesCreated++;
-
-                if (item.IsEmptyDirectory)
-                {
-                    statistics.EmptyDirectoriesCreated++;
-                }
+                statistics.EmptyDirectoriesCreated++;
             }
         }
         catch (Exception ex) when (IsFileSystemException(ex))
@@ -175,8 +166,7 @@ public sealed class CopyEngine
 
             if (!Directory.Exists(parent))
             {
-                Directory.CreateDirectory(parent);
-                statistics.DirectoriesCreated++;
+                EnsureDirectory(parent, statistics);
             }
 
             CopyAtomically(item, cancellationToken);
@@ -278,6 +268,34 @@ public sealed class CopyEngine
 
     private static bool IsRetryable(Exception exception) =>
         exception is IOException or UnauthorizedAccessException;
+
+    /// <summary>创建目录并返回本次新建的目录层数（用于统计，而不是一次 CreateDirectory 只算 1 个）。</summary>
+    private static int EnsureDirectory(string path, Statistics statistics)
+    {
+        if (Directory.Exists(path))
+        {
+            return 0;
+        }
+
+        var created = new Stack<string>();
+        var current = path;
+
+        while (!Directory.Exists(current))
+        {
+            created.Push(current);
+            var parent = Path.GetDirectoryName(current);
+            if (string.IsNullOrEmpty(parent) || string.Equals(parent, current, StringComparison.OrdinalIgnoreCase))
+            {
+                break;
+            }
+
+            current = parent;
+        }
+
+        Directory.CreateDirectory(path);
+        statistics.DirectoriesCreated += created.Count;
+        return created.Count;
+    }
 
     private static bool IsFileSystemException(Exception exception) =>
         exception is IOException
