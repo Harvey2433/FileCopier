@@ -22,6 +22,8 @@ public sealed class AppOptions
 
     public bool NoPause { get; init; }
 
+    public bool Batch { get; init; }
+
     public bool Atomic { get; init; }
 
     public bool ShowHelp { get; init; }

@@ -3,7 +3,12 @@ using System.IO.Enumeration;
 
 namespace FileCopier.Core;
 
-public sealed record CopyExecutionOptions(OverwritePolicy Overwrite, bool Verbose, bool Quiet, bool Atomic = false);
+public sealed record CopyExecutionOptions(
+    OverwritePolicy Overwrite,
+    bool Verbose,
+    bool Quiet,
+    bool Atomic = false,
+    bool ShowSkipped = false);
 
 public readonly record struct CopySnapshot(
     int Copied,
@@ -243,12 +248,14 @@ public sealed class CopyEngine
             if (options.Overwrite == OverwritePolicy.Never && File.Exists(destination))
             {
                 statistics.Skipped++;
+                ReportSkipped(entry, options);
                 return;
             }
 
             if (options.Overwrite == OverwritePolicy.Newer && IsDestinationUpToDate(destination, entry))
             {
                 statistics.Skipped++;
+                ReportSkipped(entry, options);
                 return;
             }
 
@@ -297,6 +304,14 @@ public sealed class CopyEngine
         finally
         {
             progress.Report(statistics.ToSnapshot());
+        }
+    }
+
+    private static void ReportSkipped(FileEntry entry, CopyExecutionOptions options)
+    {
+        if (options.ShowSkipped && !options.Quiet)
+        {
+            ConsoleUi.Dim($"跳过: {entry.FullPath}");
         }
     }
 

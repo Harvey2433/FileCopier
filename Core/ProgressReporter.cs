@@ -3,20 +3,25 @@ using System.Globalization;
 
 namespace FileCopier.Core;
 
-/// <summary>限频的实时进度：默认每 200ms 刷新一次行内进度，每秒刷新一次窗口标题。</summary>
+/// <summary>
+/// 实时进度：v1 风格窗口标题（成功/跳过/失败/速度/剩余时间），
+/// 以及可选的单行进度（批处理/非逐文件输出时使用）。
+/// </summary>
 public sealed class ProgressReporter : IProgressSink, IDisposable
 {
     private readonly ScanPlan _plan;
     private readonly bool _quiet;
+    private readonly bool _inline;
     private readonly Stopwatch _watch = Stopwatch.StartNew();
     private long _lastReportMilliseconds = -1_000;
     private long _lastTitleMilliseconds = -1_000;
     private bool _completed;
 
-    public ProgressReporter(ScanPlan plan, bool quiet)
+    public ProgressReporter(ScanPlan plan, bool quiet, bool inline)
     {
         _plan = plan;
         _quiet = quiet;
+        _inline = inline && !quiet;
     }
 
     public void Report(CopySnapshot snapshot)
@@ -37,34 +42,41 @@ public sealed class ProgressReporter : IProgressSink, IDisposable
         var done = snapshot.Copied + snapshot.Skipped + snapshot.Failed;
         var elapsedSeconds = Math.Max(_watch.Elapsed.TotalSeconds, 0.001);
         var filesPerSecond = done / elapsedSeconds;
+        var remaining = Math.Max(0, _plan.FileCount - done);
 
-        var remaining = _plan.FileCount - done;
         TimeSpan? eta = null;
 
         if (done == 0 && snapshot.BytesCopied > 0 && _plan.TotalBytes > 0)
         {
-            // 正在复制第一个大文件：用字节速率估算。
             var bytesPerSecond = snapshot.BytesCopied / elapsedSeconds;
             if (bytesPerSecond > 0)
             {
                 eta = TimeSpan.FromSeconds(Math.Max(0, _plan.TotalBytes - snapshot.BytesCopied) / bytesPerSecond);
             }
         }
-        else if (done > 0 && remaining > 0 && filesPerSecond > 0)
+        else if (remaining > 0 && filesPerSecond > 0)
         {
             eta = TimeSpan.FromSeconds(remaining / filesPerSecond);
         }
 
-        var line = string.Create(
-            CultureInfo.InvariantCulture,
-            $"进度 {Formatting.Percent(done, _plan.FileCount)}  {done}/{_plan.FileCount}  {Formatting.Size(snapshot.BytesCopied)}/{Formatting.Size(_plan.TotalBytes)}  {filesPerSecond:0} 个/s  剩余 {(eta is null ? "--:--:--" : Formatting.Duration(eta.Value))}  失败 {snapshot.Failed}");
+        var etaText = eta is null ? "--:--:--" : Formatting.Duration(eta.Value);
+        var percent = Formatting.Percent(done, _plan.FileCount);
 
-        ConsoleUi.Progress(line);
+        if (_inline)
+        {
+            var line = string.Create(
+                CultureInfo.InvariantCulture,
+                $"进度 {percent}  {done}/{_plan.FileCount}  {Formatting.Size(snapshot.BytesCopied)}/{Formatting.Size(_plan.TotalBytes)}  {filesPerSecond:0} 个/s  剩余 {etaText}  失败 {snapshot.Failed}");
+            ConsoleUi.Progress(line);
+        }
 
         if (now - _lastTitleMilliseconds >= 1_000)
         {
             _lastTitleMilliseconds = now;
-            ConsoleUi.Title($"文件复制工具 - {line}");
+            var title = string.Create(
+                CultureInfo.InvariantCulture,
+                $"文件复制工具 - 正在处理 | 进度:{percent} | 已处理:{done}/{_plan.FileCount} | 速度:{filesPerSecond:0}个/s | 剩余:{etaText} | 已使用:{Formatting.Size(snapshot.BytesCopied)} | 成功:{snapshot.Copied} 跳过:{snapshot.Skipped} 失败:{snapshot.Failed} | by Maple Bamboo Team");
+            ConsoleUi.Title(title);
         }
     }
 

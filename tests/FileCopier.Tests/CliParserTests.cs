@@ -18,6 +18,17 @@ public sealed class CliParserTests
     }
 
     [Fact]
+    public void Parse_batch_sets_non_interactive_defaults()
+    {
+        var result = CliParser.Parse(["--batch"]);
+        var options = Assert.IsType<AppOptions>(result.Options);
+
+        Assert.True(options.Batch);
+        Assert.True(options.AssumeYes);
+        Assert.True(options.NoPause);
+    }
+
+    [Fact]
     public void Parse_full_options()
     {
         using var temp = new TempDir();

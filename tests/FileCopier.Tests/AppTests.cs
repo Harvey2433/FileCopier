@@ -29,7 +29,7 @@ public sealed class AppTests
             "--list", list,
             "--dest", destination,
             "--yes",
-            "--no-pause",
+            "--batch",
             "--no-log",
         ]);
 
@@ -60,7 +60,7 @@ public sealed class AppTests
             "--dest", destination,
             "--dry-run",
             "--yes",
-            "--no-pause",
+            "--batch",
             "--no-log",
         ]);
 
@@ -81,7 +81,7 @@ public sealed class AppTests
             "--list", list,
             "--dest", Path.Combine(temp.Path, "out"),
             "--yes",
-            "--no-pause",
+            "--batch",
             "--no-log",
         ]);
 
@@ -100,3 +100,4 @@ public sealed class AppTests
         Assert.Equal(2, App.Run(["--definitely-not-an-option"]));
     }
 }
+

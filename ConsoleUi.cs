@@ -103,7 +103,7 @@ public static class ConsoleUi
         _progressLength = 0;
     }
 
-    public static void Pause(string message = "按 Enter 键退出...")
+    public static void Pause(string message = "按下回车以退出")
     {
         if (Console.IsInputRedirected)
         {
@@ -112,13 +112,20 @@ public static class ConsoleUi
 
         Console.WriteLine();
         Console.WriteLine(message);
-        while (true)
+        try
         {
-            var key = Console.ReadKey(intercept: true);
-            if (key.Key is ConsoleKey.Enter or ConsoleKey.Escape)
+            while (true)
             {
-                return;
+                var key = Console.ReadKey(intercept: true);
+                if (key.Key is ConsoleKey.Enter or ConsoleKey.Escape)
+                {
+                    return;
+                }
             }
+        }
+        catch (InvalidOperationException)
+        {
+            // 没有可读控制台时直接返回。
         }
     }
 

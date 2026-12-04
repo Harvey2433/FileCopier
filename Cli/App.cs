@@ -32,6 +32,13 @@ public static class App
             return ExitCodes.Success;
         }
 
+        if (!options.Quiet)
+        {
+            ConsoleUi.Title("文件复制工具 - 正在初始化 | by Maple Bamboo Team");
+            ConsoleUi.Line("=== 文件复制程序准备就绪 ===", ConsoleColor.Cyan);
+            ConsoleUi.Line();
+        }
+
         using var errors = new ErrorLog(options.LogDisabled ? null : options.LogPath);
 
         try
@@ -59,9 +66,9 @@ public static class App
         }
         finally
         {
-            if (!options.NoPause && !options.Quiet)
+            if (!options.NoPause && !options.Quiet && !options.Batch)
             {
-                ConsoleUi.Pause();
+                ConsoleUi.Pause("按下回车以退出");
             }
         }
     }
@@ -98,17 +105,31 @@ public static class App
             return ExitCodes.Usage;
         }
 
-        ConsoleUi.Line($"清单文件: {options.ListPath}");
-        ConsoleUi.Line($"目标目录: {mapper.Root}");
-        ConsoleUi.Line($"覆盖策略: {Describe(options.Overwrite)}");
-        ConsoleUi.Line();
+        if (!options.Quiet)
+        {
+            ConsoleUi.Title("文件复制工具 - 正在扫描 | by Maple Bamboo Team");
+            ConsoleUi.Line("正在扫描文件...");
+        }
 
         errors.Note($"清单文件: {options.ListPath}");
         errors.Note($"目标目录: {mapper.Root}");
-        errors.Note($"覆盖策略: {Describe(options.Overwrite)}，dryRun={options.DryRun}，quiet={options.Quiet}，verbose={options.Verbose}");
+        errors.Note($"覆盖策略: {Describe(options.Overwrite)}，dryRun={options.DryRun}，quiet={options.Quiet}，verbose={options.Verbose}，batch={options.Batch}");
 
         var plan = ScanPlanner.Build(list.Entries, mapper);
         errors.Note($"计划: {plan.FileCount} 个文件，{plan.DirectoryCount} 个目录，{Formatting.Size(plan.TotalBytes)}");
+
+        if (!options.Quiet)
+        {
+            ConsoleUi.Title($"文件复制工具 - 准备就绪 | 总文件: {plan.FileCount} | by Maple Bamboo Team");
+            ConsoleUi.Line();
+            ConsoleUi.Line(
+                $"扫描完成: {plan.FileCount} 个文件，{plan.DirectoryCount} 个目录（空目录 {plan.EmptyDirectoryCount}），共 {Formatting.Size(plan.TotalBytes)}",
+                ConsoleColor.Cyan);
+            ConsoleUi.Line($"清单文件: {options.ListPath}");
+            ConsoleUi.Line($"目标目录: {mapper.Root}");
+            ConsoleUi.Line($"覆盖策略: {Describe(options.Overwrite)}");
+            ConsoleUi.Line();
+        }
 
         foreach (var diagnostic in plan.Diagnostics)
         {
@@ -128,9 +149,6 @@ public static class App
             return ExitCodes.Usage;
         }
 
-        ConsoleUi.Line(
-            $"计划: {plan.FileCount} 个文件，{plan.DirectoryCount} 个目录（空目录 {plan.EmptyDirectoryCount}），共 {Formatting.Size(plan.TotalBytes)}");
-
         if (plan.Jobs.Count == 0)
         {
             ConsoleUi.Error("没有可复制的项（通配符不会回退复制父目录）。");
@@ -148,7 +166,7 @@ public static class App
             return plan.HasErrors ? ExitCodes.Failures : ExitCodes.Success;
         }
 
-        var confirmation = Confirm(options, plan);
+        var confirmation = ConfirmStart(options, plan);
         if (confirmation == ConfirmationResult.MissingYes)
         {
             return ExitCodes.Usage;
@@ -158,6 +176,13 @@ public static class App
         {
             ConsoleUi.Warning("已取消。");
             return ExitCodes.Canceled;
+        }
+
+        if (!options.Quiet)
+        {
+            ConsoleUi.Line();
+            ConsoleUi.Line("开始复制", ConsoleColor.Cyan);
+            ConsoleUi.Line();
         }
 
         using var cancellation = new CancellationTokenSource();
@@ -172,17 +197,25 @@ public static class App
 
         try
         {
-            using var progress = new ProgressReporter(plan, options.Quiet);
+            var showPerFile = options.Verbose || (!options.Quiet && !options.Batch);
+            var inlineProgress = !options.Quiet && !showPerFile;
+
+            using var progress = new ProgressReporter(plan, options.Quiet, inlineProgress);
             var engine = new CopyEngine();
             var outcome = engine.Execute(
                 plan,
                 mapper.Root,
-                new CopyExecutionOptions(options.Overwrite, options.Verbose, options.Quiet, options.Atomic),
+                new CopyExecutionOptions(
+                    options.Overwrite,
+                    showPerFile,
+                    options.Quiet,
+                    options.Atomic,
+                    options.Verbose),
                 progress,
                 errors,
                 cancellation.Token);
 
-            PrintSummary(outcome, errors, options);
+            PrintSummary(outcome, errors, options, plan, list.Entries.Count, mapper.Root);
 
             var failed = errors.Count > 0
                 || plan.HasErrors
@@ -218,7 +251,7 @@ public static class App
 
     private static void PrintDryRun(ScanPlan plan, AppOptions options)
     {
-        ConsoleUi.Success("dry-run：未写入任何文件。");
+        ConsoleUi.Success("dry-run: 未写入任何文件。");
 
         if (!options.Verbose)
         {
@@ -265,44 +298,86 @@ public static class App
         return true;
     }
 
-    private static ConfirmationResult Confirm(AppOptions options, ScanPlan plan)
+    private static ConfirmationResult ConfirmStart(AppOptions options, ScanPlan plan)
     {
-        var needsConfirmation = plan.FileCount >= options.ConfirmFileThreshold
-            || plan.TotalBytes >= options.ConfirmByteThreshold;
-
-        if (!needsConfirmation || options.AssumeYes)
+        if (options.AssumeYes || options.Batch)
         {
             return ConfirmationResult.Proceed;
         }
 
         if (Console.IsInputRedirected)
         {
-            ConsoleUi.Error("文件数或数据量超过确认阈值，但标准输入已重定向；请加 --yes。");
-            return ConfirmationResult.MissingYes;
+            var needsConfirmation = plan.FileCount >= options.ConfirmFileThreshold
+                || plan.TotalBytes >= options.ConfirmByteThreshold;
+
+            if (needsConfirmation)
+            {
+                ConsoleUi.Error("文件数或数据量超过确认阈值，但标准输入已重定向；请加 --yes。");
+                return ConfirmationResult.MissingYes;
+            }
+
+            return ConfirmationResult.Proceed;
         }
 
-        ConsoleUi.Warning(
-            $"即将复制 {plan.FileCount} 个文件，共 {Formatting.Size(plan.TotalBytes)}。");
-        ConsoleUi.Line("按 Enter 继续，其他任意键取消...");
-        return Console.ReadKey(intercept: true).Key == ConsoleKey.Enter
-            ? ConfirmationResult.Proceed
-            : ConfirmationResult.Canceled;
+        if (options.Quiet)
+        {
+            return ConfirmationResult.Proceed;
+        }
+
+        ConsoleUi.Line();
+        ConsoleUi.Warning($"即将复制 {plan.FileCount} 个文件，共 {Formatting.Size(plan.TotalBytes)}。");
+        ConsoleUi.Line("按 Enter 开始复制，Esc 取消...");
+
+        try
+        {
+            while (true)
+            {
+                var key = Console.ReadKey(intercept: true);
+                if (key.Key == ConsoleKey.Enter)
+                {
+                    return ConfirmationResult.Proceed;
+                }
+
+                if (key.Key == ConsoleKey.Escape)
+                {
+                    return ConfirmationResult.Canceled;
+                }
+            }
+        }
+        catch (InvalidOperationException)
+        {
+            // 没有可读控制台时直接开始，避免在宿主环境里卡住。
+            return ConfirmationResult.Proceed;
+        }
     }
 
-    private static void PrintSummary(CopyOutcome outcome, ErrorLog errors, AppOptions options)
+    private static void PrintSummary(
+        CopyOutcome outcome,
+        ErrorLog errors,
+        AppOptions options,
+        ScanPlan plan,
+        int listEntries,
+        string destinationRoot)
     {
         ConsoleUi.Line();
-        ConsoleUi.Line("===== 复制结果 =====");
-        ConsoleUi.Line($"复制文件: {outcome.Copied}");
-        ConsoleUi.Line($"跳过文件: {outcome.Skipped}");
-        ConsoleUi.Line($"失败文件: {outcome.Failed}");
-        ConsoleUi.Line($"创建目录: {outcome.DirectoriesCreated}（空目录 {outcome.EmptyDirectoriesCreated}）");
-        ConsoleUi.Line($"目录失败: {outcome.DirectoriesFailed}");
-        ConsoleUi.Line($"数据量: {Formatting.Size(outcome.BytesCopied)}");
-        ConsoleUi.Line($"耗时: {Formatting.Duration(outcome.Elapsed)}");
+        ConsoleUi.Line("===== 复制结果 =====", ConsoleColor.Cyan);
+        ConsoleUi.Line($"复制文件总数: {outcome.Copied}");
+        ConsoleUi.Line($"跳过文件总数: {outcome.Skipped}");
+        ConsoleUi.Line($"失败文件总数: {outcome.Failed}");
+        ConsoleUi.Line($"创建目录总数: {outcome.DirectoriesCreated}（空目录 {outcome.EmptyDirectoriesCreated}）");
+        ConsoleUi.Line($"目录失败总数: {outcome.DirectoriesFailed}");
+        ConsoleUi.Line($"总耗时: {Formatting.Duration(outcome.Elapsed)}");
+        ConsoleUi.Line($"总文件大小: {Formatting.Size(outcome.BytesCopied)}");
 
         var seconds = Math.Max(outcome.Elapsed.TotalSeconds, 0.001);
+
+        ConsoleUi.Line();
+        ConsoleUi.Line("===== 处理统计 =====", ConsoleColor.Cyan);
+        ConsoleUi.Line($"清单条目数: {listEntries}");
+        ConsoleUi.Line($"计划文件数: {plan.FileCount}");
+        ConsoleUi.Line($"计划目录数: {plan.DirectoryCount}");
         ConsoleUi.Line($"平均速度: {outcome.Copied / seconds:0} 个/s，{Formatting.Size((long)(outcome.BytesCopied / seconds))}/s");
+        ConsoleUi.Line($"目标目录: {destinationRoot}");
 
         errors.Note(
             $"结果: 复制={outcome.Copied} 跳过={outcome.Skipped} 失败={outcome.Failed} 目录新建={outcome.DirectoriesCreated} 目录失败={outcome.DirectoriesFailed} 用时={Formatting.Duration(outcome.Elapsed)}");
@@ -310,12 +385,23 @@ public static class App
         if (errors.Count > 0)
         {
             ConsoleUi.Line();
-            ConsoleUi.Error($"===== 失败项（{errors.Count}）=====");
+            ConsoleUi.Line("===== 异常统计 =====", ConsoleColor.Cyan);
+            ConsoleUi.Line($"共发现 {errors.Count} 个错误发生在处理过程中：", ConsoleColor.Yellow);
+            ConsoleUi.Line();
+            ConsoleUi.Line("===== 错误日志 =====", ConsoleColor.Cyan);
 
+            var index = 1;
             foreach (var error in errors.Items.Take(30))
             {
-                ConsoleUi.Line($"{error.Source} -> {error.Destination ?? "(无)"}", ConsoleColor.Red);
-                ConsoleUi.Line($"  {error.Kind}: {error.Message}", ConsoleColor.DarkRed);
+                ConsoleUi.Line($"[错误 #{index++}]", ConsoleColor.Red);
+                ConsoleUi.Line($"├ 完整路径: {error.Source}");
+                if (error.Destination is not null)
+                {
+                    ConsoleUi.Line($"├ 目标路径: {error.Destination}");
+                }
+
+                ConsoleUi.Line($"└ 错误原因: {error.Message}（{error.Kind}）");
+                ConsoleUi.Line(new string('─', 60), ConsoleColor.DarkGray);
             }
 
             if (errors.NotShown > 0)
@@ -323,11 +409,27 @@ public static class App
                 ConsoleUi.Dim($"... 其余 {errors.NotShown} 条见日志");
             }
         }
+        else if (plan.HasErrors)
+        {
+            ConsoleUi.Warning("计划阶段存在错误（见上方诊断），本次结果可能不完整。");
+        }
+        else
+        {
+            ConsoleUi.Success("未发现已捕获的异常。");
+        }
 
         if (!options.LogDisabled && options.LogPath is not null)
         {
             ConsoleUi.Line();
             ConsoleUi.Dim($"日志: {options.LogPath}");
+        }
+
+        ConsoleUi.Line();
+        ConsoleUi.Dim("by Maple Bamboo Team");
+
+        if (!options.Quiet)
+        {
+            ConsoleUi.Title("文件复制工具 - 运行结束 | by Maple Bamboo Team");
         }
     }
 
@@ -343,7 +445,7 @@ public static class App
     {
         var assembly = typeof(App).Assembly;
         var informational = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
-        var version = assembly.GetName().Version?.ToString(3) ?? "2.0.0";
+        var version = assembly.GetName().Version?.ToString(3) ?? "2.2.0";
         return string.IsNullOrWhiteSpace(informational)
             ? $"FileCopier {version}"
             : $"FileCopier {informational}";

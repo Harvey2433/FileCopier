@@ -20,9 +20,10 @@ public static class CliParser
               --overwrite <mode>  always | never | newer（默认 always）
               --dry-run           只打印计划，不写任何文件
               --atomic            所有文件都先写临时文件再原子替换（更慢，最安全）
+              --batch             批处理模式：不逐文件输出、不等待 Enter（仍打印摘要）
           -y, --yes               跳过大量文件/空间的确认
           -q, --quiet             只输出警告、错误和最终摘要
-              --verbose           额外输出每个复制项
+              --verbose           额外输出被跳过的文件（已复制文件默认输出）
               --no-color          禁用颜色
               --pause             结束后等待 Enter（交互式默认行为）
               --no-pause          结束后不等待 Enter
@@ -54,6 +55,7 @@ public static class CliParser
         var noPause = false;
         var noLog = false;
         var atomic = false;
+        var batch = false;
         var showHelp = false;
         var showVersion = false;
 
@@ -134,6 +136,12 @@ public static class CliParser
 
                 case "--atomic":
                     atomic = true;
+                    break;
+
+                case "--batch":
+                    batch = true;
+                    assumeYes = true;
+                    noPause = true;
                     break;
 
                 case "-y" or "--yes":
@@ -233,6 +241,7 @@ public static class CliParser
             Verbose = verbose,
             NoColor = noColor,
             NoPause = noPause,
+            Batch = batch,
             Atomic = atomic,
             LogDisabled = noLog,
             LogPath = logPath,
