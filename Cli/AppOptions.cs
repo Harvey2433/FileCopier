@@ -6,6 +6,9 @@ public sealed class AppOptions
 {
     public string ListPath { get; init; } = Path.Combine(AppContext.BaseDirectory, "file.txt");
 
+    /// <summary>是否通过 --list 显式指定；显式指定时不自动生成模板。</summary>
+    public bool ListPathWasSpecified { get; init; }
+
     public string DestinationRoot { get; init; } = AppContext.BaseDirectory;
 
     public OverwritePolicy Overwrite { get; init; } = OverwritePolicy.Always;

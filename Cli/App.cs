@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Reflection;
 using FileCopier.Core;
 
@@ -75,22 +76,9 @@ public static class App
 
     private static int Execute(AppOptions options, ErrorLog errors)
     {
-        if (!File.Exists(options.ListPath))
+        var list = LoadOrCreateList(options, errors);
+        if (list is null)
         {
-            ConsoleUi.Error($"未找到清单文件：{options.ListPath}");
-            ConsoleUi.Line("可用 --list 指定清单路径。");
-            return ExitCodes.Usage;
-        }
-
-        var list = FileListReader.Read(options.ListPath);
-        foreach (var warning in list.Warnings)
-        {
-            ConsoleUi.Warning(warning);
-        }
-
-        if (list.Entries.Count == 0)
-        {
-            ConsoleUi.Error("清单中没有有效条目。");
             return ExitCodes.Usage;
         }
 
@@ -229,6 +217,162 @@ public static class App
             Console.CancelKeyPress -= handler;
         }
     }
+
+    private static FileList? LoadOrCreateList(AppOptions options, ErrorLog errors)
+    {
+        var path = options.ListPath;
+
+        if (!File.Exists(path))
+        {
+            if (options.ListPathWasSpecified)
+            {
+                ConsoleUi.Error($"未找到清单文件：{path}");
+                ConsoleUi.Line("可用 --list 指定清单路径。");
+                return null;
+            }
+
+            if (!TryWriteTemplate(path))
+            {
+                ConsoleUi.Error($"未找到清单文件，且无法生成模板：{path}");
+                return null;
+            }
+
+            ConsoleUi.Warning($"未找到清单文件，已生成模板：{path}");
+            errors.Note($"生成清单模板: {path}");
+        }
+
+        var list = TryReadList(path);
+        if (list is null)
+        {
+            return null;
+        }
+
+        if (list.Entries.Count > 0)
+        {
+            PrintListWarnings(list);
+            return list;
+        }
+
+        ConsoleUi.Error($"清单中没有有效条目：{path}");
+        ConsoleUi.Line("请在文件中写入至少一个完全限定路径（每行一个），或使用 --list 指定其他清单。");
+
+        if (!CanOpenEditor(options))
+        {
+            return null;
+        }
+
+        ConsoleUi.Warning("正在打开记事本，请填写清单后保存并关闭记事本...");
+        if (!OpenEditor(path))
+        {
+            return null;
+        }
+
+        list = TryReadList(path);
+        if (list is null)
+        {
+            return null;
+        }
+
+        if (list.Entries.Count == 0)
+        {
+            ConsoleUi.Error("清单仍为空，已退出。");
+            return null;
+        }
+
+        PrintListWarnings(list);
+        return list;
+    }
+
+    private static FileList? TryReadList(string path)
+    {
+        try
+        {
+            return FileListReader.Read(path);
+        }
+        catch (FileListException ex)
+        {
+            ConsoleUi.Error(ex.Message);
+            return null;
+        }
+    }
+
+    private static void PrintListWarnings(FileList list)
+    {
+        foreach (var warning in list.Warnings)
+        {
+            ConsoleUi.Warning(warning);
+        }
+    }
+
+    private static bool CanOpenEditor(AppOptions options) =>
+        !options.Quiet
+        && !options.Batch
+        && !Console.IsInputRedirected
+        && !Console.IsOutputRedirected;
+
+    private static bool OpenEditor(string path)
+    {
+        try
+        {
+            using var process = Process.Start(new ProcessStartInfo
+            {
+                FileName = "notepad.exe",
+                Arguments = $"\"{path}\"",
+                UseShellExecute = true,
+            });
+
+            if (process is null)
+            {
+                return false;
+            }
+
+            process.WaitForExit();
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            ConsoleUi.Warning($"无法打开记事本：{ex.Message}");
+            ConsoleUi.Line($"请手动编辑：{path}");
+            return false;
+        }
+    }
+
+    private static bool TryWriteTemplate(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                return true;
+            }
+
+            var directory = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(directory))
+            {
+                Directory.CreateDirectory(directory);
+            }
+
+            File.WriteAllText(path, FileListTemplate);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            ConsoleUi.Warning($"无法生成模板：{ex.Message}");
+            return false;
+        }
+    }
+
+    private const string FileListTemplate = """
+        # 文件复制工具清单
+        # 每行一个完全限定路径（绝对路径），支持文件、目录和通配符。
+        # 空行、以 # 或 ; 开头的行会被忽略；路径两端的引号会被去掉。
+        #
+        # 示例（把下面几行前面的 # 去掉并改成你的路径）：
+        # E:\Data\*.txt
+        # E:\Projects\**\*.dll
+        # \\server\share\logs\*.err
+        # D:\Photos\2024
+        """;
 
     private static void PrintConflicts(ScanPlan plan, ErrorLog errors)
     {

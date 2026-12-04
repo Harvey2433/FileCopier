@@ -206,11 +206,12 @@ public static class CliParser
         string listPath;
         string destPath;
         string? logPath;
+        var listSpecified = list is not null;
         try
         {
-            listPath = list is null
-                ? Path.Combine(AppContext.BaseDirectory, "file.txt")
-                : Path.GetFullPath(list);
+            listPath = listSpecified
+                ? Path.GetFullPath(list!)
+                : FindDefaultListPath();
             destPath = dest is null
                 ? Path.GetFullPath(AppContext.BaseDirectory)
                 : Path.GetFullPath(dest);
@@ -233,6 +234,7 @@ public static class CliParser
         var options = new AppOptions
         {
             ListPath = listPath,
+            ListPathWasSpecified = listSpecified,
             DestinationRoot = destPath,
             Overwrite = overwrite,
             DryRun = dryRun,
@@ -248,6 +250,43 @@ public static class CliParser
         };
 
         return new CliParseResult(options, null);
+    }
+
+    private static string FindDefaultListPath()
+    {
+        var baseDirectory = Path.GetFullPath(AppContext.BaseDirectory);
+        var currentDirectory = Path.GetFullPath(Environment.CurrentDirectory);
+        var baseWithoutSeparator = baseDirectory.TrimEnd(
+            Path.DirectorySeparatorChar,
+            Path.AltDirectorySeparatorChar);
+        var parent = Path.GetDirectoryName(baseWithoutSeparator);
+
+        var candidates = new List<string>(3)
+        {
+            Path.Combine(baseDirectory, "file.txt"),
+            Path.Combine(currentDirectory, "file.txt"),
+        };
+
+        if (!string.IsNullOrEmpty(parent))
+        {
+            candidates.Add(Path.Combine(parent, "file.txt"));
+        }
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var candidate in candidates)
+        {
+            if (!seen.Add(candidate))
+            {
+                continue;
+            }
+
+            if (File.Exists(candidate))
+            {
+                return candidate;
+            }
+        }
+
+        return Path.Combine(baseDirectory, "file.txt");
     }
 
     private static bool TryTakeValue(

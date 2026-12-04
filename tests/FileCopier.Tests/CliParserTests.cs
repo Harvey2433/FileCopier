@@ -53,6 +53,7 @@ public sealed class CliParserTests
         Assert.Null(result.Error);
         var options = Assert.IsType<AppOptions>(result.Options);
         Assert.Equal(Path.GetFullPath(list), options.ListPath);
+        Assert.True(options.ListPathWasSpecified);
         Assert.Equal(Path.GetFullPath(dest), options.DestinationRoot);
         Assert.Equal(OverwritePolicy.Newer, options.Overwrite);
         Assert.True(options.DryRun);
@@ -65,12 +66,14 @@ public sealed class CliParserTests
     }
 
     [Fact]
-    public void Parse_defaults_are_under_base_directory()
+    public void Parse_defaults_are_fully_qualified_and_not_explicit()
     {
         var result = CliParser.Parse([]);
         var options = Assert.IsType<AppOptions>(result.Options);
 
-        Assert.Equal(Path.Combine(AppContext.BaseDirectory, "file.txt"), options.ListPath);
+        Assert.True(Path.IsPathFullyQualified(options.ListPath));
+        Assert.Equal("file.txt", Path.GetFileName(options.ListPath), ignoreCase: true);
+        Assert.False(options.ListPathWasSpecified);
         Assert.Equal(Path.GetFullPath(AppContext.BaseDirectory), options.DestinationRoot);
         Assert.Equal(OverwritePolicy.Always, options.Overwrite);
     }
