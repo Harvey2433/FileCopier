@@ -31,6 +31,7 @@ public sealed class CliParserTests
             $"--dest={dest}",
             "--overwrite", "newer",
             "--dry-run",
+            "--atomic",
             "--yes",
             "--verbose",
             "--no-color",
@@ -44,6 +45,7 @@ public sealed class CliParserTests
         Assert.Equal(Path.GetFullPath(dest), options.DestinationRoot);
         Assert.Equal(OverwritePolicy.Newer, options.Overwrite);
         Assert.True(options.DryRun);
+        Assert.True(options.Atomic);
         Assert.True(options.AssumeYes);
         Assert.True(options.Verbose);
         Assert.True(options.NoColor);

@@ -10,29 +10,43 @@ public enum GlobSeverity
 
 public sealed record GlobDiagnostic(string Pattern, string Message, GlobSeverity Severity);
 
-public sealed record GlobResult(IReadOnlyList<string> Matches, IReadOnlyList<GlobDiagnostic> Diagnostics)
+/// <summary>一次匹配结果；文件条目携带枚举时已拿到的元数据，避免再次 stat。</summary>
+public sealed record GlobMatch(
+    string Path,
+    bool IsDirectory,
+    FileAttributes Attributes,
+    long Length,
+    DateTime LastWriteTimeUtc);
+
+public sealed record GlobResult(IReadOnlyList<GlobMatch> Matches, IReadOnlyList<GlobDiagnostic> Diagnostics)
 {
     public bool HasErrors => Diagnostics.Any(d => d.Severity == GlobSeverity.Error);
 }
 
 /// <summary>
-/// 按路径段展开通配符：
+/// 按路径段流式展开通配符：
 ///   * 和 ? 只匹配单个路径段；
 ///   单独的 ** 段匹配零层或任意层目录；
 ///   支持中间段通配符（C:\Users\*\Desktop\*.txt）；
 ///   不做任何“匹配失败就复制基础目录”的兜底；
-///   跳过重解析点目录、忽略不可访问目录、对结果去重并排序。
+///   跳过重解析点目录、忽略不可访问目录。
 /// </summary>
 public static class GlobExpander
 {
     private static readonly char[] Separators = [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar];
 
-    public static GlobResult Expand(string pattern, string? excludedRoot = null, bool skipReparsePoints = true)
+    /// <summary>
+    /// 流式枚举，调用方逐项消费；不会把百万条匹配全部放进内存。
+    /// 诊断（含无法访问/重解析点）追加到 diagnostics；0 匹配由调用方报告。
+    /// </summary>
+    public static IEnumerable<GlobMatch> Enumerate(
+        string pattern,
+        string? excludedRoot,
+        List<GlobDiagnostic> diagnostics,
+        bool skipReparsePoints = true)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(pattern);
-
-        var diagnostics = new List<GlobDiagnostic>();
-        var matches = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        ArgumentNullException.ThrowIfNull(diagnostics);
 
         string fullPath;
         try
@@ -41,13 +55,15 @@ public static class GlobExpander
         }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException or IOException)
         {
-            return Fail(pattern, $"路径无效：{ex.Message}");
+            diagnostics.Add(Error(pattern, $"路径无效：{ex.Message}"));
+            yield break;
         }
 
         var root = Path.GetPathRoot(fullPath);
         if (string.IsNullOrEmpty(root))
         {
-            return Fail(pattern, "无法确定路径根目录。");
+            diagnostics.Add(Error(pattern, "无法确定路径根目录。"));
+            yield break;
         }
 
         var normalizedRoot = PathUtil.WithTrailingSeparator(root);
@@ -65,50 +81,77 @@ public static class GlobExpander
             }
             catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
             {
-                diagnostics.Add(new GlobDiagnostic(pattern, $"排除目录无效，已忽略：{ex.Message}", GlobSeverity.Warning));
+                diagnostics.Add(Warning(pattern, $"排除目录无效，已忽略：{ex.Message}"));
             }
         }
 
-        bool IsExcluded(string path) => excluded is not null && PathUtil.IsUnderOrEqual(path, excluded);
+        bool IsExcluded(string path) => excluded is not null && PathUtil.IsUnderOrEqualNormalized(path, excluded);
 
         if (segments.Length == 0)
         {
             if (!Directory.Exists(root))
             {
                 diagnostics.Add(Error(pattern, "路径不存在。"));
-            }
-            else if (IsExcluded(root))
-            {
-                diagnostics.Add(Warning(pattern, "路径位于目标目录内，已跳过。"));
-            }
-            else
-            {
-                matches.Add(NormalizeMatch(root));
+                yield break;
             }
 
-            return BuildResult(matches, diagnostics, pattern);
+            if (IsExcluded(root))
+            {
+                diagnostics.Add(Warning(pattern, "路径位于目标目录内，已跳过。"));
+                yield break;
+            }
+
+            var rootMatch = TryCreateDirectoryMatch(root);
+            if (rootMatch is not null)
+            {
+                yield return rootMatch;
+            }
+
+            yield break;
         }
 
         if (!segments.Any(ContainsWildcard))
         {
-            if (!File.Exists(fullPath) && !Directory.Exists(fullPath))
+            var attributes = TryGetAttributes(fullPath);
+            if (attributes is null)
             {
                 diagnostics.Add(Error(pattern, "路径不存在。"));
-            }
-            else if (IsExcluded(fullPath))
-            {
-                diagnostics.Add(Warning(pattern, "路径位于目标目录内，已跳过。"));
-            }
-            else if (Directory.Exists(fullPath) && skipReparsePoints && IsReparsePoint(fullPath))
-            {
-                diagnostics.Add(Warning(pattern, "目标是重解析点（junction/symlink），已跳过以避免循环。"));
-            }
-            else
-            {
-                matches.Add(NormalizeMatch(fullPath));
+                yield break;
             }
 
-            return BuildResult(matches, diagnostics, pattern);
+            if (IsExcluded(fullPath))
+            {
+                diagnostics.Add(Warning(pattern, "路径位于目标目录内，已跳过。"));
+                yield break;
+            }
+
+            var isDirectory = (attributes.Value & FileAttributes.Directory) != 0;
+            if (isDirectory && skipReparsePoints && (attributes.Value & FileAttributes.ReparsePoint) != 0)
+            {
+                diagnostics.Add(Warning(pattern, "目标是重解析点（junction/symlink），已跳过以避免循环。"));
+                yield break;
+            }
+
+            var match = isDirectory
+                ? TryCreateDirectoryMatch(fullPath)
+                : TryCreateFileMatch(fullPath, attributes.Value);
+
+            if (match is not null)
+            {
+                yield return match;
+            }
+
+            yield break;
+        }
+
+        if (!ContainsWildcard(segments[0]))
+        {
+            var first = Path.Combine(normalizedRoot, segments[0]);
+            if (!Directory.Exists(first) && !File.Exists(first))
+            {
+                diagnostics.Add(Error(pattern, $"基础路径不存在：{first}"));
+                yield break;
+            }
         }
 
         var stack = new Stack<(string Directory, int Index)>();
@@ -138,7 +181,11 @@ public static class GlobExpander
                 {
                     if (Directory.Exists(directory))
                     {
-                        matches.Add(NormalizeMatch(directory));
+                        var directoryMatch = TryCreateDirectoryMatch(directory);
+                        if (directoryMatch is not null)
+                        {
+                            yield return directoryMatch;
+                        }
                     }
                 }
                 else
@@ -147,24 +194,24 @@ public static class GlobExpander
                 }
 
                 foreach (var child in SafeEnumeration.Directories(directory, error =>
-                             diagnostics.Add(Warning(pattern, $"无法枚举目录 {directory}：{error.Message}"))))
+                             diagnostics.Add(Error(pattern, $"无法枚举目录 {directory}：{error.Message}"))))
                 {
-                    if (IsExcluded(child))
+                    if (IsExcluded(child.FullPath))
                     {
                         continue;
                     }
 
-                    if (skipReparsePoints && IsReparsePoint(child))
+                    if (skipReparsePoints && (child.Attributes & FileAttributes.ReparsePoint) != 0)
                     {
-                        if (warnedReparse.Add(child))
+                        if (warnedReparse.Add(child.FullPath))
                         {
-                            diagnostics.Add(Warning(pattern, $"跳过重解析点目录：{child}"));
+                            diagnostics.Add(Warning(pattern, $"跳过重解析点目录：{child.FullPath}"));
                         }
 
                         continue;
                     }
 
-                    stack.Push((child, index));
+                    stack.Push((child.FullPath, index));
                 }
 
                 continue;
@@ -173,31 +220,23 @@ public static class GlobExpander
             if (ContainsWildcard(segment))
             {
                 foreach (var entry in SafeEnumeration.Entries(directory, error =>
-                             diagnostics.Add(Warning(pattern, $"无法枚举目录 {directory}：{error.Message}"))))
+                             diagnostics.Add(Error(pattern, $"无法枚举目录 {directory}：{error.Message}"))))
                 {
-                    var name = Path.GetFileName(entry);
-                    if (!FileSystemName.MatchesSimpleExpression(segment, name, ignoreCase: true))
+                    if (!FileSystemName.MatchesSimpleExpression(segment, entry.Name, ignoreCase: true))
                     {
                         continue;
                     }
 
-                    if (IsExcluded(entry))
+                    if (IsExcluded(entry.FullPath))
                     {
                         continue;
                     }
 
-                    var attributes = TryGetAttributes(entry);
-                    if (attributes is null)
+                    if (entry.IsDirectory && skipReparsePoints && (entry.Attributes & FileAttributes.ReparsePoint) != 0)
                     {
-                        continue;
-                    }
-
-                    var isDirectory = (attributes.Value & FileAttributes.Directory) != 0;
-                    if (isDirectory && skipReparsePoints && (attributes.Value & FileAttributes.ReparsePoint) != 0)
-                    {
-                        if (warnedReparse.Add(entry))
+                        if (warnedReparse.Add(entry.FullPath))
                         {
-                            diagnostics.Add(Warning(pattern, $"跳过重解析点目录：{entry}"));
+                            diagnostics.Add(Warning(pattern, $"跳过重解析点目录：{entry.FullPath}"));
                         }
 
                         continue;
@@ -205,11 +244,16 @@ public static class GlobExpander
 
                     if (isLast)
                     {
-                        matches.Add(NormalizeMatch(entry));
+                        yield return new GlobMatch(
+                            entry.FullPath,
+                            entry.IsDirectory,
+                            entry.Attributes,
+                            entry.IsDirectory ? 0 : entry.Length,
+                            entry.IsDirectory ? default : entry.LastWriteTimeUtc);
                     }
-                    else if (isDirectory)
+                    else if (entry.IsDirectory)
                     {
-                        stack.Push((entry, index + 1));
+                        stack.Push((entry.FullPath, index + 1));
                     }
                 }
 
@@ -222,30 +266,39 @@ public static class GlobExpander
                 continue;
             }
 
+            var candidateAttributes = TryGetAttributes(candidate);
+            if (candidateAttributes is null)
+            {
+                continue;
+            }
+
+            var candidateIsDirectory = (candidateAttributes.Value & FileAttributes.Directory) != 0;
+
             if (isLast)
             {
-                if (File.Exists(candidate))
+                if (candidateIsDirectory && skipReparsePoints
+                    && (candidateAttributes.Value & FileAttributes.ReparsePoint) != 0)
                 {
-                    matches.Add(NormalizeMatch(candidate));
+                    if (warnedReparse.Add(candidate))
+                    {
+                        diagnostics.Add(Warning(pattern, $"跳过重解析点目录：{candidate}"));
+                    }
+
+                    continue;
                 }
-                else if (Directory.Exists(candidate))
+
+                var match = candidateIsDirectory
+                    ? TryCreateDirectoryMatch(candidate)
+                    : TryCreateFileMatch(candidate, candidateAttributes.Value);
+
+                if (match is not null)
                 {
-                    if (skipReparsePoints && IsReparsePoint(candidate))
-                    {
-                        if (warnedReparse.Add(candidate))
-                        {
-                            diagnostics.Add(Warning(pattern, $"跳过重解析点目录：{candidate}"));
-                        }
-                    }
-                    else
-                    {
-                        matches.Add(NormalizeMatch(candidate));
-                    }
+                    yield return match;
                 }
             }
-            else if (Directory.Exists(candidate))
+            else if (candidateIsDirectory)
             {
-                if (skipReparsePoints && IsReparsePoint(candidate))
+                if (skipReparsePoints && (candidateAttributes.Value & FileAttributes.ReparsePoint) != 0)
                 {
                     if (warnedReparse.Add(candidate))
                     {
@@ -258,51 +311,47 @@ public static class GlobExpander
                 stack.Push((candidate, index + 1));
             }
         }
-
-        return BuildResult(matches, diagnostics, pattern);
     }
 
-    private static GlobResult BuildResult(
-        HashSet<string> matches,
-        List<GlobDiagnostic> diagnostics,
-        string pattern)
+    /// <summary>测试/小结果集使用的物化版本。</summary>
+    public static GlobResult Expand(string pattern, string? excludedRoot = null, bool skipReparsePoints = true)
     {
+        var diagnostics = new List<GlobDiagnostic>();
+        var matches = Enumerate(pattern, excludedRoot, diagnostics, skipReparsePoints).ToList();
+
         if (matches.Count == 0 && !diagnostics.Any(d => d.Severity == GlobSeverity.Error))
         {
-            diagnostics.Add(new GlobDiagnostic(
-                pattern,
-                "没有匹配到任何项（不会回退复制父目录）。",
-                GlobSeverity.Error));
+            diagnostics.Add(Error(pattern, "没有匹配到任何项（不会回退复制父目录）。"));
         }
 
-        var sorted = matches
-            .OrderBy(m => m, StringComparer.OrdinalIgnoreCase)
-            .ToArray();
-
-        return new GlobResult(sorted, diagnostics);
+        matches.Sort((left, right) => string.Compare(left.Path, right.Path, StringComparison.OrdinalIgnoreCase));
+        return new GlobResult(matches, diagnostics);
     }
 
-    private static GlobResult Fail(string pattern, string message) =>
-        new([], [new GlobDiagnostic(pattern, message, GlobSeverity.Error)]);
-
-    private static GlobDiagnostic Error(string pattern, string message) =>
-        new(pattern, message, GlobSeverity.Error);
-
-    private static GlobDiagnostic Warning(string pattern, string message) =>
-        new(pattern, message, GlobSeverity.Warning);
-
-    private static bool ContainsWildcard(string segment) =>
-        segment.Contains('*') || segment.Contains('?');
-
-    private static string NormalizeMatch(string path)
+    private static GlobMatch? TryCreateFileMatch(string path, FileAttributes attributes)
     {
-        var root = Path.GetPathRoot(path);
-        if (string.IsNullOrEmpty(root) || path.Length <= root.Length)
+        try
         {
-            return path;
-        }
+            var info = new FileInfo(path);
+            if (!info.Exists)
+            {
+                return null;
+            }
 
-        return PathUtil.WithoutTrailingSeparator(path);
+            return new GlobMatch(path, false, attributes, info.Length, info.LastWriteTimeUtc);
+        }
+        catch (Exception ex) when (SafeEnumeration.IsEnumerationException(ex))
+        {
+            return null;
+        }
+    }
+
+    private static GlobMatch? TryCreateDirectoryMatch(string path)
+    {
+        var attributes = TryGetAttributes(path);
+        return attributes is null
+            ? null
+            : new GlobMatch(path, true, attributes.Value, 0, default);
     }
 
     private static FileAttributes? TryGetAttributes(string path)
@@ -311,16 +360,18 @@ public static class GlobExpander
         {
             return File.GetAttributes(path);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        catch (Exception ex) when (SafeEnumeration.IsEnumerationException(ex))
         {
             return null;
         }
     }
 
-    private static bool IsReparsePoint(string path)
-    {
-        var attributes = TryGetAttributes(path);
-        return attributes is not null && (attributes.Value & FileAttributes.ReparsePoint) != 0;
-    }
+    private static bool ContainsWildcard(string segment) =>
+        segment.Contains('*') || segment.Contains('?');
 
+    private static GlobDiagnostic Error(string pattern, string message) =>
+        new(pattern, message, GlobSeverity.Error);
+
+    private static GlobDiagnostic Warning(string pattern, string message) =>
+        new(pattern, message, GlobSeverity.Warning);
 }

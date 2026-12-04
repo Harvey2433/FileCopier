@@ -36,8 +36,23 @@ public static class Formatting
         return string.Format(CultureInfo.InvariantCulture, "{0:00}:{1:00}:{2:00}", hours, value.Minutes, value.Seconds);
     }
 
-    public static string Percent(long done, long total) =>
-        total <= 0
-            ? "0.0%"
-            : string.Format(CultureInfo.InvariantCulture, "{0:0.0}%", (double)done / total * 100);
+    public static string Percent(long done, long total)
+    {
+        if (total <= 0)
+        {
+            return "0.0%";
+        }
+
+        if (done < 0)
+        {
+            done = 0;
+        }
+
+        if (done > total)
+        {
+            done = total;
+        }
+
+        return string.Format(CultureInfo.InvariantCulture, "{0:0.0}%", (double)done / total * 100);
+    }
 }

@@ -33,14 +33,31 @@ public static class PathUtil
 
     public static string WithoutTrailingSeparator(string path) => path.TrimEnd(Separators);
 
+    public static string GetLastSegment(string path)
+    {
+        var trimmed = path.TrimEnd(Separators);
+        var index = trimmed.LastIndexOfAny(Separators);
+        return index < 0 ? trimmed : trimmed[(index + 1)..];
+    }
+
     /// <summary>path 是否等于 directory 或位于 directory 之下。directory 会被自动归一化。</summary>
     public static bool IsUnderOrEqual(string path, string directory)
     {
         var fullPath = Path.GetFullPath(path);
         var fullDirectory = NormalizeDirectory(directory);
 
-        return string.Equals(WithoutTrailingSeparator(fullPath), WithoutTrailingSeparator(fullDirectory), StringComparison.OrdinalIgnoreCase)
-            || fullPath.StartsWith(fullDirectory, StringComparison.OrdinalIgnoreCase);
+        return IsUnderOrEqualNormalized(fullPath, fullDirectory);
+    }
+
+    /// <summary>
+    /// 热路径版本：path 必须已经是完整路径，normalizedDirectory 必须是 NormalizeDirectory 的结果。
+    /// 不再做 GetFullPath/TrimEnd，避免每个目录项都重复分配。
+    /// </summary>
+    public static bool IsUnderOrEqualNormalized(string fullPath, string normalizedDirectory)
+    {
+        var directory = WithoutTrailingSeparator(normalizedDirectory);
+        return string.Equals(WithoutTrailingSeparator(fullPath), directory, StringComparison.OrdinalIgnoreCase)
+            || fullPath.StartsWith(normalizedDirectory, StringComparison.OrdinalIgnoreCase);
     }
 
     public static bool AreSame(string left, string right) =>

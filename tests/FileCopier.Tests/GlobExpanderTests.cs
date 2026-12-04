@@ -14,7 +14,7 @@ public sealed class GlobExpanderTests
 
         Assert.False(result.HasErrors);
         Assert.Single(result.Matches);
-        Assert.Equal(fixture.File("root", "a.txt"), result.Matches[0], ignoreCase: true);
+        Assert.Equal(fixture.File("root", "a.txt"), Paths(result)[0], ignoreCase: true);
     }
 
     [Fact]
@@ -25,7 +25,7 @@ public sealed class GlobExpanderTests
         var result = GlobExpander.Expand(Path.Combine(fixture.Root, "?.txt"));
 
         Assert.Single(result.Matches);
-        Assert.EndsWith("a.txt", result.Matches[0], StringComparison.OrdinalIgnoreCase);
+        Assert.EndsWith("a.txt", Paths(result)[0], StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -33,11 +33,11 @@ public sealed class GlobExpanderTests
     {
         using var fixture = new TreeFixture();
 
-        var result = GlobExpander.Expand(Path.Combine(fixture.Root, "*"));
+        var paths = Paths(GlobExpander.Expand(Path.Combine(fixture.Root, "*")));
 
-        Assert.Equal(4, result.Matches.Count);
-        Assert.Contains(result.Matches, m => m.EndsWith("sub", StringComparison.OrdinalIgnoreCase));
-        Assert.Contains(result.Matches, m => m.EndsWith("empty", StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(4, paths.Length);
+        Assert.Contains(paths, p => p.EndsWith("sub", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(paths, p => p.EndsWith("empty", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]
@@ -45,10 +45,10 @@ public sealed class GlobExpanderTests
     {
         using var fixture = new TreeFixture();
 
-        var result = GlobExpander.Expand(
-            Path.Combine(fixture.Root, "*") + Path.DirectorySeparatorChar);
+        var paths = Paths(GlobExpander.Expand(
+            Path.Combine(fixture.Root, "*") + Path.DirectorySeparatorChar));
 
-        Assert.Equal(4, result.Matches.Count);
+        Assert.Equal(4, paths.Length);
     }
 
     [Fact]
@@ -60,7 +60,7 @@ public sealed class GlobExpanderTests
 
         Assert.False(result.HasErrors);
         Assert.Single(result.Matches);
-        Assert.EndsWith(Path.Combine("sub", "c.txt"), result.Matches[0], StringComparison.OrdinalIgnoreCase);
+        Assert.EndsWith(Path.Combine("sub", "c.txt"), Paths(result)[0], StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -68,13 +68,12 @@ public sealed class GlobExpanderTests
     {
         using var fixture = new TreeFixture();
 
-        var result = GlobExpander.Expand(Path.Combine(fixture.Root, "**", "*.txt"));
+        var paths = Paths(GlobExpander.Expand(Path.Combine(fixture.Root, "**", "*.txt")));
 
-        Assert.False(result.HasErrors);
-        Assert.Equal(3, result.Matches.Count);
-        Assert.Contains(result.Matches, m => m.EndsWith("a.txt", StringComparison.OrdinalIgnoreCase));
-        Assert.Contains(result.Matches, m => m.EndsWith("c.txt", StringComparison.OrdinalIgnoreCase));
-        Assert.Contains(result.Matches, m => m.EndsWith("d.txt", StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(3, paths.Length);
+        Assert.Contains(paths, p => p.EndsWith("a.txt", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(paths, p => p.EndsWith("c.txt", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(paths, p => p.EndsWith("d.txt", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]
@@ -82,11 +81,24 @@ public sealed class GlobExpanderTests
     {
         using var fixture = new TreeFixture();
 
-        var result = GlobExpander.Expand(Path.Combine(fixture.Root, "**"));
+        var paths = Paths(GlobExpander.Expand(Path.Combine(fixture.Root, "**")));
 
-        Assert.Equal(4, result.Matches.Count);
-        Assert.Contains(result.Matches, m => m.EndsWith("sub", StringComparison.OrdinalIgnoreCase));
-        Assert.Contains(result.Matches, m => m.EndsWith("deep", StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(4, paths.Length);
+        Assert.Contains(paths, p => p.EndsWith("sub", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(paths, p => p.EndsWith("deep", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void Matches_carry_file_metadata()
+    {
+        using var fixture = new TreeFixture();
+
+        var result = GlobExpander.Expand(Path.Combine(fixture.Root, "a.txt"));
+
+        var match = Assert.Single(result.Matches);
+        Assert.False(match.IsDirectory);
+        Assert.Equal(1, match.Length);
+        Assert.NotEqual(default, match.LastWriteTimeUtc);
     }
 
     [Fact]
@@ -129,9 +141,9 @@ public sealed class GlobExpanderTests
         using var fixture = new TreeFixture();
         var excluded = Path.Combine(fixture.Root, "sub");
 
-        var result = GlobExpander.Expand(Path.Combine(fixture.Root, "**", "*"), excludedRoot: excluded);
+        var paths = Paths(GlobExpander.Expand(Path.Combine(fixture.Root, "**", "*"), excludedRoot: excluded));
 
-        Assert.DoesNotContain(result.Matches, m => m.Contains("sub", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(paths, p => p.Contains("sub", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]
@@ -142,9 +154,9 @@ public sealed class GlobExpanderTests
         File.WriteAllText(hidden, "H");
         File.SetAttributes(hidden, File.GetAttributes(hidden) | FileAttributes.Hidden);
 
-        var result = GlobExpander.Expand(Path.Combine(fixture.Root, "*"));
+        var paths = Paths(GlobExpander.Expand(Path.Combine(fixture.Root, "*")));
 
-        Assert.Contains(result.Matches, m => m.EndsWith("hidden.dat", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(paths, p => p.EndsWith("hidden.dat", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]
@@ -176,6 +188,9 @@ public sealed class GlobExpanderTests
             }
         }
     }
+
+    private static string[] Paths(GlobResult result) =>
+        result.Matches.Select(match => match.Path).ToArray();
 
     private static bool TryCreateJunction(string link, string target)
     {

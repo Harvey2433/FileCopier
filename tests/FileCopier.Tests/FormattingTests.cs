@@ -32,5 +32,6 @@ public sealed class FormattingTests
         Assert.Equal("0.0%", Formatting.Percent(0, 0));
         Assert.Equal("50.0%", Formatting.Percent(1, 2));
         Assert.Equal("100.0%", Formatting.Percent(5, 5));
+        Assert.Equal("100.0%", Formatting.Percent(6, 5));
     }
 }

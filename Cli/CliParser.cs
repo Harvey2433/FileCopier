@@ -19,6 +19,7 @@ public static class CliParser
           -d, --dest <dir>        目标根目录（默认 <exe目录>）
               --overwrite <mode>  always | never | newer（默认 always）
               --dry-run           只打印计划，不写任何文件
+              --atomic            所有文件都先写临时文件再原子替换（更慢，最安全）
           -y, --yes               跳过大量文件/空间的确认
           -q, --quiet             只输出警告、错误和最终摘要
               --verbose           额外输出每个复制项
@@ -52,6 +53,7 @@ public static class CliParser
         var noColor = false;
         var noPause = false;
         var noLog = false;
+        var atomic = false;
         var showHelp = false;
         var showVersion = false;
 
@@ -128,6 +130,10 @@ public static class CliParser
 
                 case "--dry-run":
                     dryRun = true;
+                    break;
+
+                case "--atomic":
+                    atomic = true;
                     break;
 
                 case "-y" or "--yes":
@@ -227,6 +233,7 @@ public static class CliParser
             Verbose = verbose,
             NoColor = noColor,
             NoPause = noPause,
+            Atomic = atomic,
             LogDisabled = noLog,
             LogPath = logPath,
         };

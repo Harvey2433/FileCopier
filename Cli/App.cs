@@ -107,7 +107,7 @@ public static class App
         errors.Note($"目标目录: {mapper.Root}");
         errors.Note($"覆盖策略: {Describe(options.Overwrite)}，dryRun={options.DryRun}，quiet={options.Quiet}，verbose={options.Verbose}");
 
-        var plan = CopyPlanBuilder.Build(list.Entries, mapper);
+        var plan = ScanPlanner.Build(list.Entries, mapper);
         errors.Note($"计划: {plan.FileCount} 个文件，{plan.DirectoryCount} 个目录，{Formatting.Size(plan.TotalBytes)}");
 
         foreach (var diagnostic in plan.Diagnostics)
@@ -131,7 +131,7 @@ public static class App
         ConsoleUi.Line(
             $"计划: {plan.FileCount} 个文件，{plan.DirectoryCount} 个目录（空目录 {plan.EmptyDirectoryCount}），共 {Formatting.Size(plan.TotalBytes)}");
 
-        if (plan.Items.Count == 0)
+        if (plan.Jobs.Count == 0)
         {
             ConsoleUi.Error("没有可复制的项（通配符不会回退复制父目录）。");
             return ExitCodes.Usage;
@@ -177,7 +177,7 @@ public static class App
             var outcome = engine.Execute(
                 plan,
                 mapper.Root,
-                new CopyExecutionOptions(options.Overwrite, options.Verbose, options.Quiet),
+                new CopyExecutionOptions(options.Overwrite, options.Verbose, options.Quiet, options.Atomic),
                 progress,
                 errors,
                 cancellation.Token);
@@ -197,13 +197,13 @@ public static class App
         }
     }
 
-    private static void PrintConflicts(CopyPlan plan, ErrorLog errors)
+    private static void PrintConflicts(ScanPlan plan, ErrorLog errors)
     {
-        ConsoleUi.Error($"发现 {plan.Conflicts.Count} 个目标冲突（不同来源映射到同一目标），已中止：");
+        ConsoleUi.Error($"发现 {plan.Conflicts.Count} 个目标冲突（不同来源目录映射到同一目标目录），已中止：");
 
         foreach (var conflict in plan.Conflicts.Take(20))
         {
-            ConsoleUi.Line($"  {conflict.Destination}");
+            ConsoleUi.Line($"  {conflict.DestinationDirectory}");
             ConsoleUi.Line($"    已有: {conflict.ExistingSource}");
             ConsoleUi.Line($"    新增: {conflict.IncomingSource}", ConsoleColor.Gray);
         }
@@ -216,7 +216,7 @@ public static class App
         errors.Note($"目标冲突 {plan.Conflicts.Count} 个，已中止。");
     }
 
-    private static void PrintDryRun(CopyPlan plan, AppOptions options)
+    private static void PrintDryRun(ScanPlan plan, AppOptions options)
     {
         ConsoleUi.Success("dry-run：未写入任何文件。");
 
@@ -225,19 +225,20 @@ public static class App
             return;
         }
 
-        foreach (var item in plan.Items.Take(500))
+        foreach (var job in plan.Jobs.Take(500))
         {
-            var kind = item.Kind == PlanItemKind.Directory ? "目录" : "文件";
-            ConsoleUi.Dim($"[{kind}] {item.Source} -> {item.Destination}");
+            var selector = job.AllFiles ? "*" : string.Join(", ", job.Patterns);
+            ConsoleUi.Dim(
+                $"[目录] {job.SourceDirectory} -> {job.DestinationDirectory}  ({job.FileCount} 个文件，{selector})");
         }
 
-        if (plan.Items.Count > 500)
+        if (plan.Jobs.Count > 500)
         {
-            ConsoleUi.Dim($"... 其余 {plan.Items.Count - 500} 项已省略");
+            ConsoleUi.Dim($"... 其余 {plan.Jobs.Count - 500} 个目录已省略");
         }
     }
 
-    private static bool CheckFreeSpace(CopyPlan plan, string destinationRoot)
+    private static bool CheckFreeSpace(ScanPlan plan, string destinationRoot)
     {
         try
         {
@@ -264,7 +265,7 @@ public static class App
         return true;
     }
 
-    private static ConfirmationResult Confirm(AppOptions options, CopyPlan plan)
+    private static ConfirmationResult Confirm(AppOptions options, ScanPlan plan)
     {
         var needsConfirmation = plan.FileCount >= options.ConfirmFileThreshold
             || plan.TotalBytes >= options.ConfirmByteThreshold;

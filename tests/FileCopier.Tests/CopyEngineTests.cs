@@ -11,6 +11,7 @@ public sealed class CopyEngineTests
     {
         using var temp = new TempDir();
         var source = temp.File("src/a.txt", "hello");
+        var other = temp.File("src/other.txt", "X");
         var timestamp = new DateTime(2020, 1, 2, 3, 4, 5, DateTimeKind.Utc);
         File.SetLastWriteTimeUtc(source, timestamp);
 
@@ -20,12 +21,13 @@ public sealed class CopyEngineTests
         var outcome = new CopyEngine().Execute(
             plan, destRoot, Always, NullProgressSink.Instance, errors, CancellationToken.None);
 
-        var destination = plan.Items.Single(i => i.Kind == PlanItemKind.File).Destination;
+        var destination = MapFile(destRoot, source);
         Assert.Equal("hello", File.ReadAllText(destination));
         Assert.Equal(timestamp, File.GetLastWriteTimeUtc(destination));
         Assert.Equal(1, outcome.Copied);
         Assert.Equal(0, outcome.Failed);
         Assert.Equal(0, errors.Count);
+        Assert.False(File.Exists(MapFile(destRoot, other)));
         Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(destination)!, ".~fc*"));
     }
 
@@ -35,7 +37,7 @@ public sealed class CopyEngineTests
         using var temp = new TempDir();
         var source = temp.File("src/a.txt", "new");
         var plan = BuildPlan(temp, source, out var destRoot);
-        var destination = plan.Items.Single(i => i.Kind == PlanItemKind.File).Destination;
+        var destination = MapFile(destRoot, source);
         var engine = new CopyEngine();
         var errors = new ErrorLog(null);
 
@@ -56,17 +58,17 @@ public sealed class CopyEngineTests
     }
 
     [Fact]
-    public void Overwrite_newer_skips_newer_destination_and_replaces_older()
+    public void Overwrite_newer_skips_equal_and_replaces_older()
     {
         using var temp = new TempDir();
         var source = temp.File("src/a.txt", "source");
         var plan = BuildPlan(temp, source, out var destRoot);
-        var destination = plan.Items.Single(i => i.Kind == PlanItemKind.File).Destination;
+        var destination = MapFile(destRoot, source);
         var engine = new CopyEngine();
         var errors = new ErrorLog(null);
 
         engine.Execute(plan, destRoot, Always, NullProgressSink.Instance, errors, CancellationToken.None);
-        File.WriteAllText(destination, "newer");
+        File.WriteAllText(destination, "newer!");
         File.SetLastWriteTimeUtc(destination, DateTime.UtcNow.AddDays(1));
 
         var skipped = engine.Execute(
@@ -77,7 +79,7 @@ public sealed class CopyEngineTests
             errors,
             CancellationToken.None);
 
-        Assert.Equal("newer", File.ReadAllText(destination));
+        Assert.Equal("newer!", File.ReadAllText(destination));
         Assert.Equal(1, skipped.Skipped);
 
         File.SetLastWriteTimeUtc(destination, new DateTime(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc));
@@ -95,12 +97,38 @@ public sealed class CopyEngineTests
     }
 
     [Fact]
+    public void Overwrite_newer_replaces_when_size_differs_even_if_time_is_newer()
+    {
+        using var temp = new TempDir();
+        var source = temp.File("src/a.txt", "source");
+        var plan = BuildPlan(temp, source, out var destRoot);
+        var destination = MapFile(destRoot, source);
+        var engine = new CopyEngine();
+        var errors = new ErrorLog(null);
+
+        engine.Execute(plan, destRoot, Always, NullProgressSink.Instance, errors, CancellationToken.None);
+        File.WriteAllText(destination, "much-longer-content");
+        File.SetLastWriteTimeUtc(destination, DateTime.UtcNow.AddDays(1));
+
+        var outcome = engine.Execute(
+            plan,
+            destRoot,
+            Always with { Overwrite = OverwritePolicy.Newer },
+            NullProgressSink.Instance,
+            errors,
+            CancellationToken.None);
+
+        Assert.Equal("source", File.ReadAllText(destination));
+        Assert.Equal(1, outcome.Copied);
+    }
+
+    [Fact]
     public void Readonly_destination_is_replaced()
     {
         using var temp = new TempDir();
         var source = temp.File("src/a.txt", "source");
         var plan = BuildPlan(temp, source, out var destRoot);
-        var destination = plan.Items.Single(i => i.Kind == PlanItemKind.File).Destination;
+        var destination = MapFile(destRoot, source);
         var engine = new CopyEngine();
         var errors = new ErrorLog(null);
 
@@ -115,20 +143,41 @@ public sealed class CopyEngineTests
     }
 
     [Fact]
+    public void Readonly_source_can_be_copied_and_recopied()
+    {
+        using var temp = new TempDir();
+        var source = temp.File("src/a.txt", "source");
+        File.SetAttributes(source, File.GetAttributes(source) | FileAttributes.ReadOnly);
+        var plan = BuildPlan(temp, source, out var destRoot);
+        var destination = MapFile(destRoot, source);
+        var engine = new CopyEngine();
+        var errors = new ErrorLog(null);
+
+        var first = engine.Execute(plan, destRoot, Always, NullProgressSink.Instance, errors, CancellationToken.None);
+        Assert.Equal(1, first.Copied);
+        Assert.Equal(0, first.Failed);
+        Assert.Equal("source", File.ReadAllText(destination));
+        Assert.True((File.GetAttributes(destination) & FileAttributes.ReadOnly) != 0);
+
+        var second = engine.Execute(plan, destRoot, Always, NullProgressSink.Instance, errors, CancellationToken.None);
+        Assert.Equal(1, second.Copied);
+        Assert.Equal(0, second.Failed);
+        Assert.Equal("source", File.ReadAllText(destination));
+    }
+
+    [Fact]
     public void Failure_of_one_file_does_not_stop_the_batch()
     {
         using var temp = new TempDir();
-        var source = temp.File("src/a.txt", "S");
+        var root = temp.Dir("src");
+        temp.File("src/a.txt", "A");
+        temp.File("src/good.txt", "G");
         var destRoot = Path.Combine(temp.Path, "out");
-        Directory.CreateDirectory(destRoot);
-        var blocked = Path.Combine(destRoot, "blocked");
-        Directory.CreateDirectory(blocked);
-        var good = Path.Combine(destRoot, "good.txt");
+        var mapper = new DestinationMapper(destRoot);
+        var plan = ScanPlanner.Build([new SourceEntry(root, root)], mapper);
 
-        var accumulator = new CopyPlanAccumulator();
-        accumulator.AddFile(source, blocked, 1, DateTime.UtcNow);
-        accumulator.AddFile(source, good, 1, DateTime.UtcNow);
-        var plan = accumulator.Build(Array.Empty<GlobDiagnostic>());
+        Assert.True(mapper.TryMap(root, out var mappedDir, out var error), error);
+        Directory.CreateDirectory(Path.Combine(mappedDir, "a.txt"));
 
         var errors = new ErrorLog(null);
         var outcome = new CopyEngine().Execute(
@@ -136,7 +185,7 @@ public sealed class CopyEngineTests
 
         Assert.Equal(1, outcome.Failed);
         Assert.Equal(1, outcome.Copied);
-        Assert.True(File.Exists(good));
+        Assert.True(File.Exists(Path.Combine(mappedDir, "good.txt")));
         Assert.Single(errors.Items);
         Assert.Empty(Directory.GetFiles(destRoot, ".~fc*", SearchOption.AllDirectories));
     }
@@ -160,29 +209,6 @@ public sealed class CopyEngineTests
     }
 
     [Fact]
-    public void Readonly_source_can_be_copied_and_recopied()
-    {
-        using var temp = new TempDir();
-        var source = temp.File("src/a.txt", "source");
-        File.SetAttributes(source, File.GetAttributes(source) | FileAttributes.ReadOnly);
-        var plan = BuildPlan(temp, source, out var destRoot);
-        var destination = plan.Items.Single(i => i.Kind == PlanItemKind.File).Destination;
-        var engine = new CopyEngine();
-        var errors = new ErrorLog(null);
-
-        var first = engine.Execute(plan, destRoot, Always, NullProgressSink.Instance, errors, CancellationToken.None);
-        Assert.Equal(1, first.Copied);
-        Assert.Equal(0, first.Failed);
-        Assert.Equal("source", File.ReadAllText(destination));
-        Assert.True((File.GetAttributes(destination) & FileAttributes.ReadOnly) != 0);
-
-        var second = engine.Execute(plan, destRoot, Always, NullProgressSink.Instance, errors, CancellationToken.None);
-        Assert.Equal(1, second.Copied);
-        Assert.Equal(0, second.Failed);
-        Assert.Equal("source", File.ReadAllText(destination));
-    }
-
-    [Fact]
     public void Empty_source_directories_are_created()
     {
         using var temp = new TempDir();
@@ -194,16 +220,78 @@ public sealed class CopyEngineTests
         var outcome = new CopyEngine().Execute(
             plan, destRoot, Always, NullProgressSink.Instance, new ErrorLog(null), CancellationToken.None);
 
-        var emptyDestination = plan.Items.Single(i => i.Kind == PlanItemKind.Directory && i.IsEmptyDirectory).Destination;
+        var mapper = new DestinationMapper(destRoot);
+        Assert.True(mapper.TryMap(Path.Combine(root, "empty"), out var emptyDestination, out var error), error);
         Assert.True(Directory.Exists(emptyDestination));
         Assert.Equal(1, outcome.EmptyDirectoriesCreated);
         Assert.Equal(1, outcome.Copied);
     }
 
-    private static CopyPlan BuildPlan(TempDir temp, string source, out string destRoot)
+    [Fact]
+    public void Large_file_reports_progress_and_copies_completely()
+    {
+        using var temp = new TempDir();
+        var size = 12 * 1024 * 1024;
+        var source = Path.Combine(temp.Path, "src", "large.bin");
+        Directory.CreateDirectory(Path.GetDirectoryName(source)!);
+        File.WriteAllBytes(source, new byte[size]);
+
+        var plan = BuildPlan(temp, source, out var destRoot);
+        var progress = new RecordingProgressSink();
+
+        var outcome = new CopyEngine().Execute(
+            plan, destRoot, Always, progress, new ErrorLog(null), CancellationToken.None);
+
+        var destination = MapFile(destRoot, source);
+        Assert.Equal(size, new FileInfo(destination).Length);
+        Assert.Equal(1, outcome.Copied);
+        Assert.Contains(progress.Snapshots, snapshot => snapshot.BytesCopied > 0);
+        Assert.Equal(size, outcome.BytesCopied);
+    }
+
+    [Fact]
+    public void Native_copy_reports_bytes_and_writes_the_file()
+    {
+        using var temp = new TempDir();
+        var size = 12 * 1024 * 1024;
+        var source = Path.Combine(temp.Path, "native-source.bin");
+        var destination = Path.Combine(temp.Path, "native-destination.bin");
+        File.WriteAllBytes(source, new byte[size]);
+
+        long last = 0;
+        var copied = NativeCopy.CopyFileWithProgress(source, destination, value => last = value, CancellationToken.None);
+
+        Assert.Equal(size, copied);
+        Assert.Equal(size, new FileInfo(destination).Length);
+        Assert.True(last > 0);
+    }
+
+    private static ScanPlan BuildPlan(TempDir temp, string source, out string destRoot)
     {
         destRoot = Path.Combine(temp.Path, "out");
         var mapper = new DestinationMapper(destRoot);
-        return CopyPlanBuilder.Build([new SourceEntry(source, source)], mapper);
+        return ScanPlanner.Build([new SourceEntry(source, source)], mapper);
+    }
+
+    private static string MapFile(string destRoot, string source)
+    {
+        var mapper = new DestinationMapper(destRoot);
+        Assert.True(mapper.TryMap(source, out var destination, out var error), error);
+        return destination;
+    }
+
+    private sealed class RecordingProgressSink : IProgressSink
+    {
+        public List<CopySnapshot> Snapshots { get; } = [];
+
+        public void Report(CopySnapshot snapshot)
+        {
+            lock (Snapshots)
+            {
+                Snapshots.Add(snapshot);
+            }
+        }
+
+        public void Complete(CopySnapshot snapshot) => Report(snapshot);
     }
 }
