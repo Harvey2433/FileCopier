@@ -64,9 +64,9 @@ internal sealed class CopyPlanAccumulator
 
     public void AddDirectory(string source, string destination, bool isEmpty)
     {
-        if (_files.ContainsKey(destination))
+        if (_files.TryGetValue(destination, out var file))
         {
-            _conflicts.Add(new PlanConflict(destination, _files[destination].Source, source));
+            _conflicts.Add(new PlanConflict(destination, file.Source, source));
             return;
         }
 
@@ -88,9 +88,9 @@ internal sealed class CopyPlanAccumulator
 
     public void AddFile(string source, string destination, long length, DateTime lastWriteTimeUtc)
     {
-        if (_directories.ContainsKey(destination))
+        if (_directories.TryGetValue(destination, out var directory))
         {
-            _conflicts.Add(new PlanConflict(destination, _directories[destination].Source, source));
+            _conflicts.Add(new PlanConflict(destination, directory.Source, source));
             return;
         }
 

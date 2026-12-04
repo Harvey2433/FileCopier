@@ -1,11 +1,6 @@
-namespace FileCopier.Cli;
+using FileCopier.Core;
 
-public enum OverwritePolicy
-{
-    Always,
-    Never,
-    Newer,
-}
+namespace FileCopier.Cli;
 
 public sealed class AppOptions
 {

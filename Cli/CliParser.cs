@@ -1,3 +1,5 @@
+using FileCopier.Core;
+
 namespace FileCopier.Cli;
 
 public sealed record CliParseResult(AppOptions? Options, string? Error);

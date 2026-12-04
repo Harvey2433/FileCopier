@@ -1,4 +1,5 @@
 using FileCopier.Cli;
+using FileCopier.Core;
 
 namespace FileCopier.Tests;
 
