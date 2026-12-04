@@ -246,6 +246,8 @@ public sealed class CopyEngineTests
         Assert.Equal(size, new FileInfo(destination).Length);
         Assert.Equal(1, outcome.Copied);
         Assert.Contains(progress.Snapshots, snapshot => snapshot.BytesCopied > 0);
+        Assert.Single(progress.StartedFiles);
+        Assert.Equal(1, progress.CompletedFiles);
         Assert.Equal(size, outcome.BytesCopied);
     }
 
@@ -259,11 +261,21 @@ public sealed class CopyEngineTests
         File.WriteAllBytes(source, new byte[size]);
 
         long last = 0;
-        var copied = NativeCopy.CopyFileWithProgress(source, destination, value => last = value, CancellationToken.None);
+        var callbacks = 0;
+        var copied = NativeCopy.CopyFileWithProgress(
+            source,
+            destination,
+            value =>
+            {
+                last = value;
+                callbacks++;
+            },
+            CancellationToken.None);
 
         Assert.Equal(size, copied);
         Assert.Equal(size, new FileInfo(destination).Length);
         Assert.True(last > 0);
+        Assert.True(callbacks >= 2);
     }
 
     private static ScanPlan BuildPlan(TempDir temp, string source, out string destRoot)
@@ -284,11 +296,31 @@ public sealed class CopyEngineTests
     {
         public List<CopySnapshot> Snapshots { get; } = [];
 
+        public List<string> StartedFiles { get; } = [];
+
+        public int CompletedFiles { get; private set; }
+
         public void Report(CopySnapshot snapshot)
         {
             lock (Snapshots)
             {
                 Snapshots.Add(snapshot);
+            }
+        }
+
+        public void FileStarted(string source, long size, long bytesCompleted)
+        {
+            lock (StartedFiles)
+            {
+                StartedFiles.Add(source);
+            }
+        }
+
+        public void FileCompleted()
+        {
+            lock (StartedFiles)
+            {
+                CompletedFiles++;
             }
         }
 

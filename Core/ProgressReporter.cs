@@ -13,8 +13,12 @@ public sealed class ProgressReporter : IProgressSink, IDisposable
     private readonly bool _quiet;
     private readonly bool _inline;
     private readonly Stopwatch _watch = Stopwatch.StartNew();
+    private readonly Stopwatch _fileWatch = new();
     private long _lastReportMilliseconds = -1_000;
     private long _lastTitleMilliseconds = -1_000;
+    private string? _currentFile;
+    private long _currentFileSize;
+    private long _currentFileStartBytes;
     private bool _completed;
 
     public ProgressReporter(ScanPlan plan, bool quiet, bool inline)
@@ -62,7 +66,13 @@ public sealed class ProgressReporter : IProgressSink, IDisposable
         var etaText = eta is null ? "--:--:--" : Formatting.Duration(eta.Value);
         var percent = Formatting.Percent(done, _plan.FileCount);
 
-        if (_inline)
+        if (_currentFile is not null)
+        {
+            var fileBytes = Math.Max(0, snapshot.BytesCopied - _currentFileStartBytes);
+            var fileSeconds = Math.Max(_fileWatch.Elapsed.TotalSeconds, 0.001);
+            ConsoleUi.Progress(BuildCurrentFileLine(fileBytes, fileSeconds));
+        }
+        else if (_inline)
         {
             var line = string.Create(
                 CultureInfo.InvariantCulture,
@@ -89,6 +99,55 @@ public sealed class ProgressReporter : IProgressSink, IDisposable
 
         _completed = true;
         ConsoleUi.EndProgress();
+    }
+
+    public void FileStarted(string source, long size, long bytesCompleted)
+    {
+        if (_quiet)
+        {
+            return;
+        }
+
+        _currentFile = source;
+        _currentFileSize = size;
+        _currentFileStartBytes = bytesCompleted;
+        _fileWatch.Restart();
+        _lastReportMilliseconds = _watch.ElapsedMilliseconds;
+        ConsoleUi.Progress(BuildCurrentFileLine(0, seconds: 0));
+    }
+
+    public void FileCompleted()
+    {
+        if (_currentFile is null)
+        {
+            return;
+        }
+
+        _currentFile = null;
+        _currentFileSize = 0;
+        _currentFileStartBytes = 0;
+        ConsoleUi.EndProgress();
+    }
+
+    private string BuildCurrentFileLine(long fileBytes, double seconds)
+    {
+        var source = _currentFile ?? string.Empty;
+        var name = Path.GetFileName(source);
+        if (name.Length > 40)
+        {
+            name = "..." + name[^37..];
+        }
+
+        var percent = Formatting.Percent(fileBytes, _currentFileSize);
+        var speed = seconds > 0 ? fileBytes / seconds : 0;
+        var remaining = Math.Max(0, _currentFileSize - fileBytes);
+        var eta = speed > 0
+            ? Formatting.Duration(TimeSpan.FromSeconds(remaining / speed))
+            : "--:--:--";
+
+        return string.Create(
+            CultureInfo.InvariantCulture,
+            $"正在复制: {name}  {Formatting.Size(fileBytes)}/{Formatting.Size(_currentFileSize)} ({percent})  {Formatting.Size((long)speed)}/s  剩余 {eta}");
     }
 
     public void Dispose()

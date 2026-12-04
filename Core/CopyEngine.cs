@@ -33,6 +33,10 @@ public interface IProgressSink
 {
     void Report(CopySnapshot snapshot);
 
+    void FileStarted(string source, long size, long bytesCompleted);
+
+    void FileCompleted();
+
     void Complete(CopySnapshot snapshot);
 }
 
@@ -45,6 +49,14 @@ public sealed class NullProgressSink : IProgressSink
     }
 
     public void Report(CopySnapshot snapshot)
+    {
+    }
+
+    public void FileStarted(string source, long size, long bytesCompleted)
+    {
+    }
+
+    public void FileCompleted()
     {
     }
 
@@ -242,6 +254,7 @@ public sealed class CopyEngine
     {
         var destination = Path.Combine(destinationDirectory, entry.Name);
         var bytesBefore = statistics.BytesCopied;
+        var showFileProgress = false;
 
         try
         {
@@ -257,6 +270,12 @@ public sealed class CopyEngine
                 statistics.Skipped++;
                 ReportSkipped(entry, options);
                 return;
+            }
+
+            showFileProgress = entry.Length >= LargeFileThreshold;
+            if (showFileProgress)
+            {
+                progress.FileStarted(entry.FullPath, entry.Length, bytesBefore);
             }
 
             var copied = CopyAtomically(
@@ -303,6 +322,11 @@ public sealed class CopyEngine
         }
         finally
         {
+            if (showFileProgress)
+            {
+                progress.FileCompleted();
+            }
+
             progress.Report(statistics.ToSnapshot());
         }
     }
