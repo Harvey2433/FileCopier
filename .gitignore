@@ -186,6 +186,11 @@ publish/
 # but database connection strings (with potential passwords) will be unencrypted
 *.pubxml
 *.publishproj
+# 本仓库的桌面发布配置不含机密信息，需要入库
+!Properties/PublishProfiles/*.pubxml
+
+# 本地发布产物
+dist/
 
 # Microsoft Azure Web App publish settings. Comment the next line if you want to
 # checkin your Azure Web App publish settings, but sensitive information contained
