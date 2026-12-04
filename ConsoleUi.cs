@@ -7,7 +7,7 @@ public static class ConsoleUi
 {
     private static readonly object Sync = new();
     private static bool _color;
-    private static int _progressLength;
+    private static int _progressCells;
 
     public static void Initialize(bool noColor)
     {
@@ -60,7 +60,7 @@ public static class ConsoleUi
         }
     }
 
-    /// <summary>在单行内刷新进度（仅在非重定向时生效）。</summary>
+    /// <summary>在单行内刷新进度（仅在非重定向时生效）。按显示宽度截断，避免 CJK 字符导致换行/残影。</summary>
     public static void Progress(string text)
     {
         if (Console.IsOutputRedirected)
@@ -70,10 +70,19 @@ public static class ConsoleUi
 
         lock (Sync)
         {
-            var width = Math.Max(text.Length, _progressLength);
+            var maxCells = Math.Max(20, GetWindowWidth() - 1);
+            var clipped = TruncateToWidth(text, maxCells);
+            var cells = DisplayWidth(clipped);
+            var clearCells = Math.Max(cells, _progressCells);
+
             Console.Write('\r');
-            Console.Write(text.PadRight(width));
-            _progressLength = width;
+            Console.Write(clipped);
+            if (clearCells > cells)
+            {
+                Console.Write(new string(' ', clearCells - cells));
+            }
+
+            _progressCells = cells;
         }
     }
 
@@ -92,16 +101,88 @@ public static class ConsoleUi
 
     private static void ClearProgressCore()
     {
-        if (Console.IsOutputRedirected || _progressLength == 0)
+        if (Console.IsOutputRedirected || _progressCells == 0)
         {
             return;
         }
 
         Console.Write('\r');
-        Console.Write(new string(' ', _progressLength));
+        Console.Write(new string(' ', _progressCells));
         Console.Write('\r');
-        _progressLength = 0;
+        _progressCells = 0;
     }
+
+    private static int GetWindowWidth()
+    {
+        try
+        {
+            var width = Console.WindowWidth;
+            return width > 0 ? width : 120;
+        }
+        catch (Exception ex) when (ex is IOException or PlatformNotSupportedException or ArgumentOutOfRangeException)
+        {
+            return 120;
+        }
+    }
+
+    internal static int DisplayWidth(string text)
+    {
+        var width = 0;
+        foreach (var rune in text.EnumerateRunes())
+        {
+            width += RuneWidth(rune);
+        }
+
+        return width;
+    }
+
+    internal static string TruncateToWidth(string text, int maxCells)
+    {
+        if (maxCells <= 0)
+        {
+            return string.Empty;
+        }
+
+        var width = 0;
+        var builder = new StringBuilder(text.Length);
+        foreach (var rune in text.EnumerateRunes())
+        {
+            var runeWidth = RuneWidth(rune);
+            if (width + runeWidth > maxCells)
+            {
+                break;
+            }
+
+            builder.Append(rune.ToString());
+            width += runeWidth;
+        }
+
+        return builder.ToString();
+    }
+
+    private static int RuneWidth(Rune rune)
+    {
+        var value = rune.Value;
+        if (value == 0 || value < 32 || (value >= 0x7F && value < 0xA0))
+        {
+            return 0;
+        }
+
+        return IsWide(value) ? 2 : 1;
+    }
+
+    private static bool IsWide(int value) =>
+        value is >= 0x1100 and <= 0x115F
+            or >= 0x2E80 and <= 0xA4CF
+            or >= 0xA960 and <= 0xA97F
+            or >= 0xAC00 and <= 0xD7A3
+            or >= 0xF900 and <= 0xFAFF
+            or >= 0xFE10 and <= 0xFE19
+            or >= 0xFE30 and <= 0xFE6F
+            or >= 0xFF00 and <= 0xFF60
+            or >= 0xFFE0 and <= 0xFFE6
+            or >= 0x1F300 and <= 0x1FAFF
+            or >= 0x20000 and <= 0x3FFFD;
 
     public static void Pause(string message = "按下回车以退出")
     {

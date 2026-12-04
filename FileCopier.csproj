@@ -8,7 +8,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>FileCopier</AssemblyName>
     <RootNamespace>FileCopier</RootNamespace>
-    <Version>2.2.1</Version>
+    <Version>2.2.2</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
