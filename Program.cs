@@ -1,7 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Diagnostics.Contracts;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -9,10 +8,15 @@ using System.Threading;
 // 初始化统计变量
 int filesCopied = 0;
 int directoriesCreated = 0;
+int directoriesCopied = 0;
+int emptyDirectoriesCopied = 0;
 long totalSize = 0;
 var stopwatch = new Stopwatch();
 
-// 进度跟踪变量
+// 新增：扫描阶段警告存储
+var scanWarnings = new List<string>();
+
+// 进度跟踪
 int totalFiles = 0;
 int processedFiles = 0;
 var progressWatch = Stopwatch.StartNew();
@@ -23,7 +27,7 @@ int successCount = 0;
 int invalidPathCount = 0;
 var errorLogs = new List<string>();
 
-// 配置控制台
+// 初始化控制台
 Console.Title = "文件复制工具 - 正在初始化 | by Maple Bamboo Team";
 Console.ForegroundColor = ConsoleColor.Cyan;
 Console.WriteLine("=== 文件复制程序准备就绪 ===\n");
@@ -40,7 +44,7 @@ if (!File.Exists(fileListPath))
     Console.WriteLine("按下回车以退出程序");
     while (Console.ReadKey(true).Key != ConsoleKey.Enter) { }
     Environment.Exit(0);
-    return 1;   
+    return 1;
 }
 
 // 预计算总文件数
@@ -59,11 +63,11 @@ if (totalFiles >= 10000)
     Console.WriteLine("当前文件数量过多,键入回车键开始复制");
     while (Console.ReadKey(true).Key != ConsoleKey.Enter) { }
 }
-else {
+else
+{
     Console.WriteLine($"\n扫描完成,共 {totalFiles} 个文件,即将开始复制...");
     Thread.Sleep(2100);
 }
-
 
 // 开始处理
 Console.WriteLine("\n开始复制\n");
@@ -91,8 +95,10 @@ foreach (var originPath in sourcePaths)
             Console.ResetColor();
         }
 
+        bool hasValidMatches = false;
         foreach (var expandedPath in ExpandWildcardPath(originPath))
         {
+            hasValidMatches = true;
             try
             {
                 if (File.Exists(expandedPath))
@@ -106,20 +112,25 @@ foreach (var originPath in sourcePaths)
                 {
                     ProcessDirectory(expandedPath, appDirectory);
                 }
-                else
-                {
-                    invalidPathCount++;
-                    Console.ForegroundColor = ConsoleColor.DarkYellow;
-                    Console.WriteLine($"警告：路径不存在 [{expandedPath}]");
-                    Console.ResetColor();
-                }
             }
             catch (Exception ex)
             {
                 errorLogs.Add($"{expandedPath} :: {ex.Message.Replace(":", "꞉")}");
+                invalidPathCount++;
                 Console.ForegroundColor = ConsoleColor.Red;
                 Console.WriteLine($"操作失败: {expandedPath} - {ex.Message}");
                 Console.ResetColor();
+            }
+        }
+
+        // 处理基础目录存在但无匹配的情况
+        if (!hasValidMatches && hasWildcard)
+        {
+            // 检查基础路径是否存在
+            var basePath = GetBaseDirectoryFromWildcard(originPath);
+            if (Directory.Exists(basePath))
+            {
+                ProcessDirectory(basePath, appDirectory);
             }
         }
     }
@@ -141,6 +152,8 @@ Console.WriteLine("\n===== 复制结果 =====");
 Console.ResetColor();
 Console.WriteLine($"复制文件总数: {filesCopied}");
 Console.WriteLine($"创建目录总数: {directoriesCreated}");
+Console.WriteLine($"复制目录总数: {directoriesCopied}");
+Console.WriteLine($"空目录复制数: {emptyDirectoriesCopied}");
 Console.WriteLine($"总耗时: {stopwatch.Elapsed:mm\\:ss\\.ff}");
 Console.WriteLine($"总文件大小: {FormatSize(totalSize)}");
 
@@ -149,15 +162,16 @@ Console.WriteLine("\n===== 处理统计 =====");
 Console.ResetColor();
 Console.WriteLine($"通配符路径数量: {wildcardPathCount}");
 Console.WriteLine($"成功处理文件数: {successCount}");
-Console.WriteLine($"操作失败统计: {errorLogs.Count}");
+Console.WriteLine($"操作失败统计: {invalidPathCount + errorLogs.Count}");
+
 if (errorLogs.Count == 0)
 {
     Console.WriteLine();
-    Console.WriteLine("向未发现已捕获的异常,按下回车以退出");
+    Console.WriteLine("未发现已捕获的异常,按下回车以退出");
     while (Console.ReadKey(true).Key != ConsoleKey.Enter) { }
     Environment.Exit(0);
-
 }
+
 
 
 
@@ -195,6 +209,19 @@ if (errorLogs.Count > 0)
 return 0;
 
 #region Helper Methods
+string GetBaseDirectoryFromWildcard(string wildcardPath)
+{
+    int wildcardIndex = wildcardPath.IndexOfAny(new[] { '*', '?' });
+    if (wildcardIndex == -1) return wildcardPath;
+
+    string basePath = Path.GetDirectoryName(wildcardPath) ?? "";
+    while (basePath.Contains("*") || basePath.Contains("?"))
+    {
+        basePath = Path.GetDirectoryName(basePath) ?? "";
+    }
+    return basePath;
+}
+
 int CalculateTotalFiles(string[] paths)
 {
     int count = 0;
@@ -206,12 +233,22 @@ int CalculateTotalFiles(string[] paths)
         {
             foreach (var expandedPath in ExpandWildcardPath(path))
             {
-                if (File.Exists(expandedPath)) count++;
-                if (Directory.Exists(expandedPath))
-                    count += Directory.GetFiles(expandedPath, "*", SearchOption.AllDirectories).Length;
+                try 
+                {
+                    if (File.Exists(expandedPath)) count++;
+                    if (Directory.Exists(expandedPath))
+                        count += Directory.GetFiles(expandedPath, "*", SearchOption.AllDirectories).Length;
+                }
+                catch (Exception ex)
+                {
+                    scanWarnings.Add($"扫描发现不可访问路径：{expandedPath} ({ex.Message})");
+                }
             }
         }
-        catch { /* 忽略无法访问的路径 */ }
+        catch (Exception ex)
+        {
+            scanWarnings.Add($"路径展开失败：{path} ({ex.Message})");
+        }
     }
     return count;
 }
@@ -226,7 +263,7 @@ void UpdateProgress()
     var eta = filesPerSec > 0 ? TimeSpan.FromSeconds(remaining / filesPerSec) : TimeSpan.Zero;
 
     Console.Title = string.Format(
-        "文件复制工具 - 正在处理 | 进度:{0:0.0}% | 已处理:{1}/{2} | 速度:{3:0}个/s | 剩余:{4:mm\\:ss} | 已使用的空间:{5} | 成功:{6} 失败{7}  | by Maple Bamboo Team",
+        "文件复制工具 - 正在处理 | 进度:{0:0.0}% | 已处理:{1}/{2} | 速度:{3:0}个/s | 剩余:{4:mm\\:ss} | 已使用的空间:{5} | 成功:{6} 失败{7} | by Maple Bamboo Team",
         (double)processedFiles / totalFiles * 100,
         processedFiles,
         totalFiles,
@@ -234,7 +271,7 @@ void UpdateProgress()
         eta,
         FormatSize(totalSize),
         successCount,
-        errorLogs.Count
+        invalidPathCount + errorLogs.Count
     );
 
     progressWatch.Restart();
@@ -254,29 +291,119 @@ IEnumerable<string> ExpandWildcardPath(string path)
             string dir = Path.GetDirectoryName(current) ?? Directory.GetCurrentDirectory();
             string pattern = Path.GetFileName(current);
 
-            if (!Directory.Exists(dir)) continue;
+            if (!Directory.Exists(dir))
+            {
+                scanWarnings.Add($"警告：基础目录不存在 [{dir}]");
+                continue;
+            }
 
-            foreach (var d in Directory.EnumerateDirectories(dir, pattern))
-                stack.Push(Path.Combine(d, "*"));
+            bool hasMatches = false;
+            foreach (var d in Directory.EnumerateDirectories(dir, pattern, SearchOption.TopDirectoryOnly))
+            {
+                hasMatches = true;
+                yield return d;
+                stack.Push(Path.Combine(d, "**"));
+            }
 
-            foreach (var f in Directory.EnumerateFiles(dir, pattern))
+            foreach (var f in Directory.EnumerateFiles(dir, pattern, SearchOption.TopDirectoryOnly))
+            {
+                hasMatches = true;
                 yield return f;
+            }
+
+            // 移除未匹配时的警告和错误记录
+        }
+        else if (current.Contains("**"))
+        {
+            string root = current.Replace("**", "").TrimEnd(Path.DirectorySeparatorChar);
+            if (!Directory.Exists(root))
+            {
+                errorLogs.Add($"{current} :: 递归通配符基础目录不存在");
+                invalidPathCount++;
+                Console.ForegroundColor = ConsoleColor.DarkYellow;
+                Console.WriteLine($"警告：基础目录不存在 [{root}]");
+                Console.ResetColor();
+                continue;
+            }
+
+            yield return root;
+            foreach (var dir in Directory.EnumerateDirectories(root, "*", SearchOption.AllDirectories))
+            {
+                yield return dir;
+            }
         }
         else
         {
-            if (File.Exists(current)) yield return current;
-            if (Directory.Exists(current)) yield return current;
+            if (Directory.Exists(current) || File.Exists(current))
+            {
+                yield return current;
+                if (Directory.Exists(current))
+                {
+                    stack.Push(Path.Combine(current, "**"));
+                }
+            }
+            else
+            {
+                errorLogs.Add($"{current} :: 路径不存在");
+                invalidPathCount++;
+                Console.ForegroundColor = ConsoleColor.DarkYellow;
+                Console.WriteLine($"警告：路径不存在 [{current}]");
+                Console.ResetColor();
+            }
         }
     }
 }
-
 bool ContainsWildcard(string path) => path.IndexOfAny(new[] { '*', '?' }) >= 0;
 
 void ProcessDirectory(string sourceDir, string baseDir)
 {
+    CopyDirectoryStructure(sourceDir, baseDir);
     foreach (var file in Directory.EnumerateFiles(sourceDir, "*", SearchOption.AllDirectories))
     {
         ProcessFile(file, baseDir);
+    }
+}
+
+void CopyDirectoryStructure(string sourceDir, string baseDir)
+{
+    try
+    {
+        var (destDir, dirsToCreate) = GetDestinationPath(sourceDir, baseDir);
+
+        if (!Directory.Exists(destDir))
+        {
+            Directory.CreateDirectory(destDir);
+            directoriesCreated++;
+
+            if (IsDirectoryEmpty(sourceDir))
+            {
+                emptyDirectoriesCopied++;
+            }
+        }
+
+        foreach (var subDir in Directory.GetDirectories(sourceDir, "*", SearchOption.TopDirectoryOnly))
+        {
+            CopyDirectoryStructure(subDir, baseDir);
+        }
+    }
+    catch (Exception ex)
+    {
+        errorLogs.Add($"{sourceDir} :: {ex.Message.Replace(":", "꞉")}");
+        Console.ForegroundColor = ConsoleColor.Red;
+        Console.WriteLine($"目录创建失败: {sourceDir} - {ex.Message}");
+        Console.ResetColor();
+    }
+}
+
+bool IsDirectoryEmpty(string path)
+{
+    try
+    {
+        return !Directory.EnumerateFileSystemEntries(path).Any();
+    }
+    catch
+    {
+        return false;
     }
 }
 
