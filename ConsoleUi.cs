@@ -27,6 +27,7 @@ public static class ConsoleUi
     {
         lock (Sync)
         {
+            ClearProgressCore();
             WriteCore(text, color);
             Console.WriteLine();
         }
@@ -85,16 +86,21 @@ public static class ConsoleUi
 
         lock (Sync)
         {
-            if (_progressLength == 0)
-            {
-                return;
-            }
-
-            Console.Write('\r');
-            Console.Write(new string(' ', _progressLength));
-            Console.Write('\r');
-            _progressLength = 0;
+            ClearProgressCore();
         }
+    }
+
+    private static void ClearProgressCore()
+    {
+        if (Console.IsOutputRedirected || _progressLength == 0)
+        {
+            return;
+        }
+
+        Console.Write('\r');
+        Console.Write(new string(' ', _progressLength));
+        Console.Write('\r');
+        _progressLength = 0;
     }
 
     public static void Pause(string message = "按 Enter 键退出...")

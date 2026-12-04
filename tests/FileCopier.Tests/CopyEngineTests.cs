@@ -160,6 +160,29 @@ public sealed class CopyEngineTests
     }
 
     [Fact]
+    public void Readonly_source_can_be_copied_and_recopied()
+    {
+        using var temp = new TempDir();
+        var source = temp.File("src/a.txt", "source");
+        File.SetAttributes(source, File.GetAttributes(source) | FileAttributes.ReadOnly);
+        var plan = BuildPlan(temp, source, out var destRoot);
+        var destination = plan.Items.Single(i => i.Kind == PlanItemKind.File).Destination;
+        var engine = new CopyEngine();
+        var errors = new ErrorLog(null);
+
+        var first = engine.Execute(plan, destRoot, Always, NullProgressSink.Instance, errors, CancellationToken.None);
+        Assert.Equal(1, first.Copied);
+        Assert.Equal(0, first.Failed);
+        Assert.Equal("source", File.ReadAllText(destination));
+        Assert.True((File.GetAttributes(destination) & FileAttributes.ReadOnly) != 0);
+
+        var second = engine.Execute(plan, destRoot, Always, NullProgressSink.Instance, errors, CancellationToken.None);
+        Assert.Equal(1, second.Copied);
+        Assert.Equal(0, second.Failed);
+        Assert.Equal("source", File.ReadAllText(destination));
+    }
+
+    [Fact]
     public void Empty_source_directories_are_created()
     {
         using var temp = new TempDir();
