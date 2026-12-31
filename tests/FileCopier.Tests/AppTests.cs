@@ -53,6 +53,8 @@ public sealed class AppTests
         temp.File("src/a.txt", "A");
         var list = temp.File("list.txt", root);
         var destination = Path.Combine(temp.Path, "out");
+        var log = new FileInfo(Path.Combine(AppContext.BaseDirectory, "FileCopier.log"));
+        var previousLength = log.Exists ? log.Length : -1;
 
         var exit = App.Run(
         [
@@ -61,11 +63,34 @@ public sealed class AppTests
             "--dry-run",
             "--yes",
             "--batch",
-            "--no-log",
         ]);
 
         Assert.Equal(0, exit);
         Assert.False(Directory.Exists(destination));
+        log.Refresh();
+        Assert.Equal(previousLength, log.Exists ? log.Length : -1);
+    }
+
+    [Fact]
+    public void Dry_run_honors_an_explicit_log()
+    {
+        using var temp = new TempDir();
+        var list = temp.File("list.txt", temp.File("a.txt"));
+        var destination = Path.Combine(temp.Path, "out");
+        var log = Path.Combine(temp.Path, "preview.log");
+
+        var exit = App.Run(
+        [
+            "--list", list,
+            "--dest", destination,
+            "--log", log,
+            "--dry-run",
+            "--batch",
+        ]);
+
+        Assert.Equal(0, exit);
+        Assert.False(Directory.Exists(destination));
+        Assert.Contains("dryRun=True", File.ReadAllText(log));
     }
 
     [Fact]

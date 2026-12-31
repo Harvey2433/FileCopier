@@ -62,6 +62,7 @@ public sealed class CliParserTests
         Assert.True(options.Verbose);
         Assert.True(options.NoColor);
         Assert.True(options.NoPause);
+        Assert.False(options.LogDisabled);
         Assert.Equal(Path.GetFullPath(log), options.LogPath);
     }
 
@@ -76,6 +77,8 @@ public sealed class CliParserTests
         Assert.False(options.ListPathWasSpecified);
         Assert.Equal(Path.GetFullPath(AppContext.BaseDirectory), options.DestinationRoot);
         Assert.Equal(OverwritePolicy.Always, options.Overwrite);
+        Assert.False(options.LogDisabled);
+        Assert.Equal(Path.Combine(AppContext.BaseDirectory, "FileCopier.log"), options.LogPath);
     }
 
     [Theory]

@@ -73,7 +73,7 @@ D:\Photos\2024
 | `-l, --list <path>` | 清单文件（默认 `<exe目录>\file.txt`） |
 | `-d, --dest <dir>` | 目标根目录（默认 `<exe目录>`） |
 | `--overwrite <always\|never\|newer>` | 覆盖策略，默认 `always` |
-| `--dry-run` | 只打印计划，不写任何文件 |
+| `--dry-run` | 只预览复制计划，仅在显式指定 `--log <path>` 时写日志 |
 | `--atomic` | 所有文件都先写临时文件再原子替换（更慢，但中断不会留下半文件） |
 | `--batch` | 批处理模式：不等待 Enter、不逐文件输出，仍打印进度/摘要 |
 | `-y, --yes` | 跳过大文件/大数量的确认 |

@@ -395,7 +395,7 @@ public static class App
 
     private static void PrintDryRun(ScanPlan plan, AppOptions options)
     {
-        ConsoleUi.Success("dry-run: 未写入任何文件。");
+        ConsoleUi.Success("dry-run: 未复制任何文件。");
 
         if (!options.Verbose)
         {
