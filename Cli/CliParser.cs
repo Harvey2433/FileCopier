@@ -18,7 +18,7 @@ public static class CliParser
           -l, --list <path>       清单文件（默认 <exe目录>\file.txt）
           -d, --dest <dir>        目标根目录（默认 <exe目录>）
               --overwrite <mode>  always | never | newer（默认 always）
-              --dry-run           只打印计划，不写任何文件
+              --dry-run           只预览复制计划，仅在指定 --log 时写日志
               --atomic            所有文件都先写临时文件再原子替换（更慢，最安全）
               --batch             批处理模式：不逐文件输出、不等待 Enter（仍打印摘要）
           -y, --yes               跳过大量文件/空间的确认
@@ -207,6 +207,7 @@ public static class CliParser
         string destPath;
         string? logPath;
         var listSpecified = list is not null;
+        var logDisabled = noLog || (dryRun && log is null);
         try
         {
             listPath = listSpecified
@@ -215,7 +216,7 @@ public static class CliParser
             destPath = dest is null
                 ? Path.GetFullPath(AppContext.BaseDirectory)
                 : Path.GetFullPath(dest);
-            logPath = noLog
+            logPath = logDisabled
                 ? null
                 : log is null
                     ? Path.Combine(AppContext.BaseDirectory, "FileCopier.log")
@@ -245,7 +246,7 @@ public static class CliParser
             NoPause = noPause,
             Batch = batch,
             Atomic = atomic,
-            LogDisabled = noLog,
+            LogDisabled = logDisabled,
             LogPath = logPath,
         };
 
